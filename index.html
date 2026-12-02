@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flash Player Analyzer</title>
+  <style>
+    /* Retro Flash Era (Y2K / early-2000s web) theme */
+    :root {
+      --navy: #0b1f4a;
+      --navy-2: #12306e;
+      --blue: #0a5fd8;
+      --blue-dark: #0a4fb8;
+      --blue-light: #3aa0ff;
+      --silver-0: #ffffff;
+      --silver-1: #e8eef7;
+      --silver-2: #c3cdd9;
+      --silver-3: #8b97a8;
+      --orange: #ff8a00;
+      --orange-light: #ffb347;
+      --orange-dark: #d96f00;
+      --ink: #0b1f4a;
+      --ink-muted: #3a4a6b;
+      --status-bg: #fff9d6;
+      --status-border: #c9b95a;
+      --focus: #0a5fd8;
+      --radius-sm: 4px;
+      --radius-md: 6px;
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-5: 24px;
+      --shadow: 4px 6px 0 rgba(0, 0, 0, 0.35), 0 12px 30px rgba(0, 0, 0, 0.45);
+      --font: Verdana, Tahoma, "Trebuchet MS", sans-serif;
+      --mono: "Courier New", Courier, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      /* "Bliss"-style wallpaper: sky, soft clouds, rolling green hills */
+      background:
+        /* clouds */
+        radial-gradient(ellipse 160px 40px at 18% 16%, rgba(255, 255, 255, 0.85), transparent 70%),
+        radial-gradient(ellipse 110px 34px at 24% 13%, rgba(255, 255, 255, 0.8), transparent 70%),
+        radial-gradient(ellipse 200px 46px at 68% 24%, rgba(255, 255, 255, 0.8), transparent 70%),
+        radial-gradient(ellipse 130px 36px at 74% 20%, rgba(255, 255, 255, 0.75), transparent 70%),
+        radial-gradient(ellipse 150px 36px at 45% 38%, rgba(255, 255, 255, 0.6), transparent 70%),
+        /* hills */
+        radial-gradient(ellipse 90% 28% at 30% 112%, #4cae3a 0 68%, transparent 69%),
+        radial-gradient(ellipse 100% 24% at 80% 116%, #2f8a2a 0 68%, transparent 69%),
+        /* sky */
+        linear-gradient(180deg, #1e6fe0 0%, #8fd0ff 75%);
+      background-color: #8fd0ff;
+      background-attachment: fixed;
+      color: var(--ink);
+      font-family: var(--font);
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      min-height: 100vh;
+      gap: var(--space-4);
+      padding: var(--space-5) var(--space-4);
+    }
+
+    button {
+      font-family: var(--font);
+      font-size: 0.9rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    /* ---- Window chrome ---- */
+    #analyzer-section {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      max-width: 900px;
+      margin-bottom: var(--space-5);
+      background: var(--silver-1);
+      border: 2px outset var(--silver-2);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow);
+    }
+
+    .titlebar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      padding: 4px 6px 4px 10px;
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.85rem;
+      letter-spacing: 0.03em;
+      text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.45);
+      background: linear-gradient(180deg, #2a7de8 0%, var(--blue-dark) 50%, #083f94 100%);
+      border-bottom: 2px solid #072f70;
+      border-radius: 4px 4px 0 0;
+      user-select: none;
+    }
+
+    .titlebar-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .titlebar-buttons {
+      display: flex;
+      gap: 3px;
+      flex: none;
+    }
+
+    .tb-btn {
+      display: inline-block;
+      position: relative;
+      width: 20px;
+      height: 18px;
+      background: linear-gradient(180deg, #fff 0%, var(--silver-1) 50%, var(--silver-2) 100%);
+      border: 2px outset var(--silver-2);
+      border-radius: 3px;
+    }
+
+    .tb-btn::before,
+    .tb-btn::after {
+      content: "";
+      position: absolute;
+      background: var(--ink);
+    }
+
+    .tb-min::before {
+      left: 3px;
+      right: 3px;
+      bottom: 3px;
+      height: 2px;
+    }
+
+    .tb-max::before {
+      inset: 2px 3px;
+      background: none;
+      border: 1px solid var(--ink);
+      border-top-width: 2px;
+    }
+
+    .tb-close {
+      background: linear-gradient(180deg, #ffb08a 0%, #e8502a 50%, #b82a10 100%);
+    }
+
+    .tb-close::before,
+    .tb-close::after {
+      left: 50%;
+      top: 50%;
+      width: 10px;
+      height: 2px;
+      margin: -1px 0 0 -5px;
+      background: #fff;
+    }
+
+    .tb-close::before { transform: rotate(45deg); }
+    .tb-close::after { transform: rotate(-45deg); }
+
+    .window-body {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-4);
+      padding: var(--space-4) var(--space-5) var(--space-5);
+      background: linear-gradient(180deg, #f4f8fd, var(--silver-1));
+      border-radius: 0 0 4px 4px;
+    }
+
+    .app-header {
+      display: flex;
+      align-items: center;
+      gap: var(--space-3);
+    }
+
+    .app-icon {
+      flex: none;
+      width: 52px;
+      height: 52px;
+      filter: drop-shadow(2px 2px 0 rgba(11, 31, 74, 0.35));
+    }
+
+    #analyzer-section h2 {
+      font-size: 1.2rem;
+      font-weight: 700;
+      font-style: italic;
+      letter-spacing: 0.05em;
+      color: var(--blue-dark);
+      text-shadow: 1px 1px 0 #fff;
+    }
+
+    .subtitle {
+      font-size: 0.8rem;
+      color: var(--ink-muted);
+    }
+
+    /* ---- Form ---- */
+    #url-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2) var(--space-3);
+      align-items: center;
+    }
+
+    #url-form label {
+      flex: 0 0 100%;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink);
+    }
+
+    #url-input {
+      flex: 1 1 280px;
+      min-width: 0;
+      background: #fff;
+      color: var(--ink);
+      border: 2px inset var(--silver-2);
+      border-radius: 2px;
+      padding: 8px 10px;
+      font-family: var(--font);
+      font-size: 0.9rem;
+      box-shadow: inset 1px 1px 3px rgba(11, 31, 74, 0.25);
+    }
+
+    #url-input::placeholder {
+      color: #5c6b88;
+    }
+
+    #url-input:focus {
+      outline: 2px dotted var(--focus);
+      outline-offset: 1px;
+      background: #fffffa;
+    }
+
+    #url-input:disabled {
+      background: #e3e7ee;
+      color: #5c6b88;
+      cursor: not-allowed;
+    }
+
+    /* ---- Gel buttons ---- */
+    #analyze-btn,
+    #fullscreen-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-2);
+      border-radius: var(--radius-md);
+      transition: filter 0.15s ease;
+    }
+
+    #analyze-btn::after,
+    #fullscreen-btn::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 4px;
+      right: 4px;
+      height: 45%;
+      border-radius: 4px 4px 12px 12px / 4px 4px 8px 8px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.12));
+      pointer-events: none;
+    }
+
+    #analyze-btn {
+      padding: 9px 28px;
+      color: #2a1500;
+      background: linear-gradient(180deg, var(--orange-light) 0%, var(--orange) 50%, var(--orange-dark) 100%);
+      border: 2px solid #a85300;
+      box-shadow: 0 2px 0 #a85300, 0 3px 6px rgba(0, 0, 0, 0.35);
+      text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+    }
+
+    #fullscreen-btn {
+      padding: 6px 16px;
+      color: var(--ink);
+      background: linear-gradient(180deg, #fff 0%, var(--silver-1) 50%, var(--silver-2) 100%);
+      border: 2px solid var(--silver-3);
+      box-shadow: 0 2px 0 var(--silver-3), 0 3px 6px rgba(0, 0, 0, 0.35);
+      text-shadow: 0 1px 0 #fff;
+    }
+
+    #fullscreen-btn[hidden] {
+      display: none;
+    }
+
+    #fullscreen-btn svg {
+      width: 16px;
+      height: 16px;
+    }
+
+    #analyze-btn:hover:not(:disabled),
+    #fullscreen-btn:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+
+    #analyze-btn:active:not(:disabled),
+    #fullscreen-btn:active:not(:disabled) {
+      filter: brightness(0.95);
+      transform: translateY(2px);
+      box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4);
+    }
+
+    #analyze-btn:active:not(:disabled)::after,
+    #fullscreen-btn:active:not(:disabled)::after {
+      opacity: 0.4;
+    }
+
+    #analyze-btn:focus-visible,
+    #fullscreen-btn:focus-visible {
+      outline: 2px dotted var(--focus);
+      outline-offset: 3px;
+    }
+
+    .player-toolbar #fullscreen-btn:focus-visible {
+      outline-color: #fff;
+    }
+
+    #analyze-btn:disabled,
+    #fullscreen-btn:disabled {
+      color: #4d5666;
+      background: linear-gradient(180deg, #eceff3, #cfd4db);
+      border-color: #9aa2ae;
+      box-shadow: none;
+      text-shadow: none;
+      cursor: not-allowed;
+    }
+
+    #analyze-btn:disabled::after,
+    #fullscreen-btn:disabled::after {
+      opacity: 0.3;
+    }
+
+    /* ---- Status bar (pinned so it stays visible while content grows) ---- */
+    #status-bar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      min-height: 2.5em;
+      padding: 8px 12px 12px;
+      background: var(--status-bg);
+      border: 2px inset var(--silver-2);
+      border-radius: 2px;
+      font-size: 0.85rem;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+      overflow: hidden;
+    }
+
+    #status-bar::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 5px;
+      background: repeating-linear-gradient(
+        -45deg,
+        var(--blue) 0 8px,
+        var(--blue-light) 8px 16px
+      );
+      background-size: 22.63px 22.63px;
+      animation: stripes 0.8s linear infinite;
+    }
+
+    @keyframes stripes {
+      from { background-position: 0 0; }
+      to { background-position: 22.63px 0; }
+    }
+
+    /* ---- List box ---- */
+    #flash-list {
+      list-style: none;
+      max-height: 220px;
+      overflow-y: auto;
+      background: #fff;
+      border: 2px inset var(--silver-2);
+      border-radius: 2px;
+    }
+
+    #flash-list:empty {
+      display: none;
+    }
+
+    #flash-list li {
+      padding: 6px 10px;
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      color: var(--ink);
+      background: #fff;
+      cursor: pointer;
+      overflow-wrap: anywhere;
+    }
+
+    #flash-list li:nth-child(even) {
+      background: #eaf1fb;
+    }
+
+    #flash-list li:hover {
+      background: #cfe3ff;
+    }
+
+    #flash-list li:focus-visible {
+      outline: 2px dotted var(--ink);
+      outline-offset: -3px;
+      background: #cfe3ff;
+    }
+
+    #flash-list li.selected {
+      background: var(--blue);
+      color: #fff;
+    }
+
+    #flash-list li.selected:focus-visible {
+      outline-color: #fff;
+    }
+
+    /* ---- Player: bezel is on the wrapper, never on #player-panel ---- */
+    .player-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
+      padding: 14px 14px 18px;
+      background: linear-gradient(180deg, #2b3446, #151a26);
+      border: 2px outset #5a667c;
+      border-radius: 10px;
+      box-shadow: inset 0 0 0 2px #0a0d14, 0 3px 8px rgba(0, 0, 0, 0.35);
+    }
+
+    .player-toolbar {
+      display: flex;
+      justify-content: flex-end;
+      gap: var(--space-2);
+    }
+    #player-panel {
+      width: 100%;
+      min-height: 400px;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      overflow: hidden;
+    }
+
+    #player-panel > ruffle-player {
+      display: block;
+    }
+
+    #player-panel > iframe {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #000;
+    }
+
+    #webgl-open-link {
+      align-self: flex-end;
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      color: #7fc4ff;
+    }
+
+    #webgl-open-link[hidden] {
+      display: none;
+    }
+
+    #webgl-open-link:focus-visible {
+      outline: 2px dotted #fff;
+      outline-offset: 3px;
+    }
+
+    #player-panel:empty {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: var(--space-5);
+      background:
+        repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.03) 0 2px, transparent 2px 4px),
+        radial-gradient(ellipse at center, #10264f, #050a18 75%);
+      box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.8);
+    }
+
+    #player-panel:empty::before {
+      content: "Select a Flash item to play it here";
+      color: #7fc4ff;
+      font-family: var(--mono);
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-align: center;
+      text-shadow: 0 0 6px rgba(58, 160, 255, 0.8);
+    }
+
+    /* Fullscreen: fill the screen, overriding the inline player size and panel aspect-ratio. */
+    #player-panel:fullscreen,
+    #player-panel:-webkit-full-screen,
+    #player-panel > :fullscreen,
+    #player-panel:fullscreen {
+      aspect-ratio: auto !important;
+    }
+
+    #player-panel:fullscreen,
+    #player-panel:-webkit-full-screen,
+    #player-panel > :fullscreen,
+    #player-panel > iframe:fullscreen,
+    #player-panel > iframe:-webkit-full-screen,
+    #player-panel > :-webkit-full-screen {
+      width: 100% !important;
+      height: 100% !important;
+      max-width: none !important;
+      background: #000;
+    }
+
+    #player-panel:fullscreen > *,
+    #player-panel:-webkit-full-screen > * {
+      width: 100% !important;
+      height: 100% !important;
+    }
+
+    #player-panel::backdrop,
+    #player-panel > ::backdrop {
+      background: #000;
+    }
+
+    /* ---- History panel ---- */
+    #history-section {
+      display: flex;
+      flex-direction: column;
+      background: var(--silver-1);
+      border: 2px outset var(--silver-2);
+      border-radius: var(--radius-md);
+    }
+
+    #history-section .titlebar {
+      font-size: 0.8rem;
+      padding: 3px 6px 3px 10px;
+    }
+
+    .history-body {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
+      padding: var(--space-3);
+    }
+
+    #history-clear-btn {
+      align-self: flex-end;
+      padding: 4px 14px;
+      color: var(--ink);
+      background: linear-gradient(180deg, #fff 0%, var(--silver-1) 50%, var(--silver-2) 100%);
+      border: 2px solid var(--silver-3);
+      border-radius: var(--radius-md);
+      box-shadow: 0 2px 0 var(--silver-3);
+      font-size: 0.8rem;
+    }
+
+    #history-clear-btn:hover:not(:disabled) { filter: brightness(1.08); }
+    #history-clear-btn:disabled { color: #4d5666; cursor: not-allowed; box-shadow: none; }
+    #history-clear-btn:focus-visible,
+    .history-delete:focus-visible { outline: 2px dotted var(--focus); outline-offset: 2px; }
+
+    #history-list {
+      list-style: none;
+      max-height: 200px;
+      overflow-y: auto;
+      background: #fff;
+      border: 2px inset var(--silver-2);
+      border-radius: 2px;
+    }
+
+    #history-list li {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: var(--space-1) var(--space-3);
+      padding: 6px 10px;
+      font-size: 0.8rem;
+      background: #fff;
+    }
+
+    #history-list li:nth-child(even) { background: #eaf1fb; }
+    #history-list li.history-item { cursor: pointer; }
+    #history-list li.history-item:hover { background: #cfe3ff; }
+    #history-list li.history-item:focus-visible {
+      outline: 2px dotted var(--ink);
+      outline-offset: -3px;
+      background: #cfe3ff;
+    }
+
+    #history-list .history-empty { color: var(--ink-muted); cursor: default; }
+
+    .history-url {
+      flex: 1 1 240px;
+      min-width: 0;
+      font-family: var(--mono);
+      overflow-wrap: anywhere;
+    }
+
+    .history-count,
+    .history-date { color: var(--ink-muted); white-space: nowrap; }
+
+    .history-badge {
+      padding: 0 6px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      color: #2a1500;
+      background: linear-gradient(180deg, var(--orange-light), var(--orange));
+      border: 1px solid #a85300;
+      border-radius: 8px;
+    }
+
+    .history-delete {
+      width: 24px;
+      height: 22px;
+      padding: 0;
+      line-height: 1;
+      color: #fff;
+      background: linear-gradient(180deg, #ffb08a 0%, #e8502a 50%, #b82a10 100%);
+      border: 2px outset var(--silver-2);
+      border-radius: 3px;
+    }
+
+    .history-delete:hover { filter: brightness(1.1); }
+
+    .history-note { font-size: 0.75rem; color: var(--ink-muted); margin-top: 6px; }
+
+    @media (max-width: 640px) {
+      body {
+        padding: var(--space-3);
+      }
+
+      .window-body {
+        padding: var(--space-3) var(--space-4) var(--space-4);
+      }
+
+      #analyze-btn {
+        flex: 1 1 100%;
+        justify-content: center;
+      }
+
+      .player-wrap {
+        padding: 8px 8px 12px;
+      }
+
+      #player-panel {
+        max-width: 100%;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <section id="analyzer-section">
+    <div class="titlebar" aria-hidden="true">
+      <span class="titlebar-text">Flash Player Analyzer</span>
+      <span class="titlebar-buttons">
+        <span class="tb-btn tb-min"></span>
+        <span class="tb-btn tb-max"></span>
+        <span class="tb-btn tb-close"></span>
+      </span>
+    </div>
+
+    <div class="window-body">
+      <header class="app-header">
+        <svg class="app-icon" viewBox="0 0 52 52" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="badge-grad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#3aa0ff" />
+              <stop offset="1" stop-color="#0a4fb8" />
+            </linearGradient>
+          </defs>
+          <circle cx="26" cy="26" r="24" fill="url(#badge-grad)" stroke="#0b1f4a" stroke-width="2" />
+          <ellipse cx="26" cy="15" rx="17" ry="9" fill="#fff" opacity="0.35" />
+          <path d="M20 14v24l19-12z" fill="#ff8a00" stroke="#7a3d00" stroke-width="2" stroke-linejoin="round" />
+        </svg>
+        <div>
+          <h2>FLASH PLAYER ANALYZER</h2>
+          <p class="subtitle">Find Flash content on any broken Y8 pages and play it with Ruffle.</p>
+        </div>
+      </header>
+
+      <form id="url-form" novalidate>
+        <label for="url-input">Page URL</label>
+        <input type="text" id="url-input" maxlength="2048" placeholder="https://example.com/page" autocomplete="off" />
+        <button type="submit" id="analyze-btn">Analyze</button>
+      </form>
+
+      <div id="status-bar" aria-live="polite"></div>
+
+      <ul id="flash-list" aria-label="Discovered Flash content"></ul>
+
+      <div class="player-wrap">
+        <div class="player-toolbar">
+          <button type="button" id="fullscreen-btn" aria-label="Fullscreen" disabled>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+              <path d="M5 5h5v2H7v3H5V5zm9 0h5v5h-2V7h-3V5zM5 14h2v3h3v2H5v-5zm12 0h2v5h-5v-2h3v-3z" />
+            </svg>
+            <span class="fs-label">Fullscreen</span>
+          </button>
+        </div>
+        <div id="player-panel"></div>
+      </div>
+
+      <section id="history-section" aria-labelledby="history-title">
+        <div class="titlebar">
+          <span class="titlebar-text" id="history-title">History</span>
+        </div>
+        <div class="history-body">
+          <button type="button" id="history-clear-btn" disabled>Clear all</button>
+          <ul id="history-list" aria-label="Previously analyzed pages"></ul>
+          <p id="history-note" class="history-note">Game progress is saved by Ruffle in this browser (local storage). Clearing history does not delete game saves.</p>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <script type="module">
+    import { FlashAnalyzer, HistoryStore, cleanupLegacyStorage, installGlobalErrorHandler } from './analyzer.js';
+
+    cleanupLegacyStorage({ cookies: document });
+    const flashAnalyzer = new FlashAnalyzer({
+      history: new HistoryStore({ cookies: document }),
+    });
+    // Selection plays the SWF via Ruffle (FlashAnalyzer.onSelect default).
+    flashAnalyzer.bindUI();
+    installGlobalErrorHandler(flashAnalyzer);
+    window.flashAnalyzer = flashAnalyzer;
+  </script>
+</body>
+</html>
