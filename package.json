@@ -2,7 +2,7 @@
   "name": "flash_emulator",
   "version": "1.0.0",
   "description": "",
-  "main": "main.js",
+  "main": "server.js",
   "directories": {
     "test": "tests"
   },

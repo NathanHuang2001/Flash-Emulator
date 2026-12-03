@@ -32,6 +32,15 @@ describe('AwayFL config SWF extraction', () => {
     ]);
   });
 
+  it('orders GAME entries first and keeps non-GAME entries after them (Req 9.12)', () => {
+    const html = `<script>var c = {"binary":[{"name":"fonts.swf","path":"assets/fonts.swf"},{"name":"a","path":"a.swf"},{"name":"g","path":"g.swf","resourceType":"GAME"},{"name":"b","path":"b.swf"}]};</script>`;
+    expect(detectFlashItems(html, AWAY).map((i) => i.url)).toEqual([
+      'https://en.gameslol.net/data/awayjs/papa/g.swf',
+      'https://en.gameslol.net/data/awayjs/papa/a.swf',
+      'https://en.gameslol.net/data/awayjs/papa/b.swf',
+    ]);
+  });
+
   it('does not throw on malformed config', () => {
     const html = `<script>var c = {"binary":[{"path":"x.swf" "resourceType":; {{ ]]</script><script>{"path":</script>`;
     expect(() => detectFlash(html, AWAY)).not.toThrow();

@@ -58,6 +58,41 @@ describe('fetchHtml', () => {
     expect(await fetchHtml(url)).toEqual({ ok: false, message: `Response too large for ${url}` });
   });
 
+  it.each([[undefined], [0], [99], ['404'], [null]])('http_error with status %p maps to Failed to fetch', async (status) => {
+    mockResponse({ error: 'http_error', status, url });
+    expect(await fetchHtml(url)).toEqual({ ok: false, message: `Failed to fetch ${url}` });
+  });
+
+  it('reads error from a 502 fetch_failed body', async () => {
+    mockResponse({ error: 'fetch_failed', url: 'http://final.example/' }, 502);
+    expect(await fetchHtml(url)).toEqual({ ok: false, message: 'Failed to fetch http://final.example/' });
+  });
+
+  it('maps timeout from a non-2xx body', async () => {
+    mockResponse({ error: 'timeout', url }, 504);
+    expect(await fetchHtml(url)).toEqual({ ok: false, message: `Request timed out for ${url}` });
+  });
+
+  it('maps blocked and unknown codes to Failed to fetch', async () => {
+    mockResponse({ error: 'blocked', url }, 403);
+    expect(await fetchHtml(url)).toEqual({ ok: false, message: `Failed to fetch ${url}` });
+    mockResponse({ error: 'weird_code' }, 500);
+    expect(await fetchHtml(url)).toEqual({ ok: false, message: `Failed to fetch ${url}` });
+  });
+
+  it('maps a non-JSON body (HTML or empty) to Failed to fetch with the submitted url', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false, status: 502, json: async () => { throw new SyntaxError('Unexpected token <'); },
+    });
+    expect(await fetchHtml(url)).toEqual({ ok: false, message: `Failed to fetch ${url}` });
+  });
+
+  it('re-throws AbortError', async () => {
+    const e = new Error('aborted'); e.name = 'AbortError';
+    global.fetch = jest.fn().mockRejectedValue(e);
+    await expect(fetchHtml(url)).rejects.toBe(e);
+  });
+
   it('handles network failure', async () => {
     global.fetch = jest.fn().mockRejectedValue(new TypeError('network'));
     const r = await fetchHtml(url);

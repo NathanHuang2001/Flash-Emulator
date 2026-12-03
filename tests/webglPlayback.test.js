@@ -38,13 +38,8 @@ describe('WebGL playback', () => {
     expect(f.getAttribute('allow')).toBe('fullscreen; autoplay; gamepad; clipboard-write');
     expect(f.getAttribute('referrerpolicy')).toBe('no-referrer');
     expect(ruffleScripts()).toHaveLength(0);
-    const link = document.getElementById('webgl-open-link');
-    expect(link.hidden).toBe(false);
-    expect(link.href).toBe(GAME);
-    expect(link.rel).toBe('noopener noreferrer');
-    expect(link.target).toBe('_blank');
-    expect(document.getElementById('status-bar').textContent)
-      .toBe(`Playing ${GAME} in an embedded frame. If it stays blank the site blocks embedding; use Open in new tab.`);
+    expect(document.getElementById('webgl-open-link')).toBeNull();
+    expect(document.getElementById('status-bar').textContent).not.toContain('embedded frame');
     expect(document.getElementById('fullscreen-btn').disabled).toBe(false);
   });
 
@@ -62,12 +57,11 @@ describe('WebGL playback', () => {
     }
   });
 
-  it('switching back to Flash removes the iframe and hides the link', async () => {
+  it('switching back to Flash removes the iframe', async () => {
     a.state.items = [gl, swf];
     a.selectItem(0);
     a.selectItem(1);
     expect(document.querySelector('iframe')).toBeNull();
-    expect(document.getElementById('webgl-open-link').hidden).toBe(true);
     ruffleScripts()[0].dispatchEvent(new Event('load'));
     await flush();
     expect(document.getElementById('player-panel').firstElementChild.tagName.toLowerCase()).toBe('ruffle-player');

@@ -31,6 +31,7 @@ const V4_BLOCKED = [
   ['172.16.0.0', 12],
   ['192.0.0.0', 24],
   ['192.0.2.0', 24],
+  ['192.88.99.0', 24], // deprecated 6to4 relay anycast
   ['192.168.0.0', 16],
   ['198.18.0.0', 15],
   ['198.51.100.0', 24],
@@ -43,12 +44,15 @@ function v4ToInt(ip) {
   return (((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3]) >>> 0;
 }
 
+// Precomputed once: [mask, masked network address] per blocked range.
+const V4_RANGES = V4_BLOCKED.map(([base, bits]) => {
+  const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+  return [mask, (v4ToInt(base) & mask) >>> 0];
+});
+
 function isBlockedV4(ip) {
   const n = v4ToInt(ip);
-  return V4_BLOCKED.some(([base, bits]) => {
-    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
-    return ((n & mask) >>> 0) === ((v4ToInt(base) & mask) >>> 0);
-  });
+  return V4_RANGES.some(([mask, net]) => ((n & mask) >>> 0) === net);
 }
 
 /** Expand an IPv6 string into 8 16-bit groups (handles :: and trailing dotted v4). */
@@ -94,6 +98,7 @@ export function isBlockedIp(ip) {
   if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
   if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
   if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if (g[0] === 0x2001 && g[1] === 0) return true; // 2001::/32 Teredo (embeds obfuscated IPv4)
   if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // documentation
   if (g[0] === 0x0100 && g.slice(1, 4).every((x) => x === 0)) return true; // discard
   return false;

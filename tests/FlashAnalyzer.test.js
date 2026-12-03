@@ -3,7 +3,7 @@
  * Unit tests for FlashAnalyzer — Task 6.2
  * Validates: Requirements 1.3–1.6, 2.x, 3.x, 7.1–7.2
  */
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
 import { FlashAnalyzer } from '../analyzer.js';
 
 function makeDom() {
@@ -90,5 +90,51 @@ describe('FlashAnalyzer', () => {
     await p;
     expect(a.state.status).toBe('idle');
     expect(elements.urlInput.disabled).toBe(false);
+  });
+
+  it('abort() shows "Analysis aborted." and clears/hides it after 5 s (7.8, 7.13)', async () => {
+    jest.useFakeTimers();
+    try {
+      const elements = makeDom();
+      const a = new FlashAnalyzer({
+        elements,
+        fetchHtml: (u, { signal }) => new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(Object.assign(new Error('a'), { name: 'AbortError' })));
+        }),
+      });
+      const p = a.analyze('https://example.com');
+      a.abort();
+      await p;
+      expect(elements.statusBar.textContent).toBe('Analysis aborted.');
+      expect(elements.statusBar.hidden).toBe(false);
+      jest.advanceTimersByTime(4999);
+      expect(elements.statusBar.textContent).toBe('Analysis aborted.');
+      jest.advanceTimersByTime(1);
+      expect(elements.statusBar.textContent).toBe('');
+      expect(elements.statusBar.hidden).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a replaced analysis shows no "Analysis aborted." message', async () => {
+    const elements = makeDom();
+    const a = new FlashAnalyzer({
+      elements,
+      fetchHtml: (u, { signal }) => new Promise((resolve, reject) => {
+        if (u.endsWith('/second')) return resolve({ ok: false, message: 'HTTP 404 from u' });
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('a'), { name: 'AbortError' })));
+      }),
+    });
+    const seen = [];
+    const obs = new MutationObserver(() => seen.push(elements.statusBar.textContent));
+    obs.observe(elements.statusBar, { childList: true, characterData: true, subtree: true });
+    const p1 = a.analyze('https://example.com/first');
+    const p2 = a.analyze('https://example.com/second');
+    await Promise.all([p1, p2]);
+    await Promise.resolve();
+    obs.disconnect();
+    expect(seen).not.toContain('Analysis aborted.');
+    expect(elements.statusBar.textContent).not.toBe('Analysis aborted.');
   });
 });

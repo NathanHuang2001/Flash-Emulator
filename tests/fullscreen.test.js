@@ -51,7 +51,7 @@ test('disabled again when load fails', async () => {
   const { a, player, btn } = setup();
   await a.playItem(item);
   player.load.mockRejectedValueOnce(new Error('x'));
-  await a.playItem(item);
+  await a.playItem({ absoluteUrl: 'http://x/b.swf', proxyUrl: '/proxy/swf?url=y' });
   expect(btn.disabled).toBe(true);
 });
 
@@ -69,9 +69,62 @@ test('click enters fullscreen, updates label; click again exits', async () => {
   expect(btn.getAttribute('aria-label')).toBe('Fullscreen');
 });
 
-test('hidden and disabled when fullscreen is not enabled', async () => {
+test('visible when fullscreen is not enabled; disabled only without a Player', async () => {
   const { a, btn } = setup({ enabled: false });
-  await a.playItem(item);
-  expect(btn.hidden).toBe(true);
+  expect(btn.hidden).toBe(false);
   expect(btn.disabled).toBe(true);
+  await a.playItem(item);
+  expect(btn.hidden).toBe(false);
+  expect(btn.disabled).toBe(false);
 });
+
+test('no fullscreen API shows "Fullscreen unavailable."', async () => {
+  const { a, player, btn } = setup();
+  await a.playItem(item);
+  player.requestFullscreen = undefined;
+  player.webkitRequestFullscreen = undefined;
+  btn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(document.getElementById('status-bar').textContent).toContain('Fullscreen unavailable.');
+});
+
+test('rejected fullscreen request shows "Fullscreen unavailable."', async () => {
+  const { a, player, btn } = setup();
+  await a.playItem(item);
+  player.requestFullscreen = jest.fn(async () => { throw new Error('denied'); });
+  btn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(player.requestFullscreen).toHaveBeenCalled();
+  expect(document.getElementById('status-bar').textContent).toContain('Fullscreen unavailable.');
+});
+
+test('API is chosen at request time (webkit fallback, then standard)', async () => {
+  const { a, player } = setup();
+  await a.playItem(item);
+  const std = player.requestFullscreen;
+  player.requestFullscreen = undefined;
+  player.webkitRequestFullscreen = jest.fn(async () => {});
+  await a.toggleFullscreen();
+  expect(player.webkitRequestFullscreen).toHaveBeenCalledTimes(1);
+  // The standard API appears later and is picked up on the next request.
+  player.requestFullscreen = std;
+  await a.toggleFullscreen();
+  expect(std).toHaveBeenCalledTimes(1);
+  expect(player.webkitRequestFullscreen).toHaveBeenCalledTimes(1);
+});
+
+test.each(['fullscreenchange', 'webkitfullscreenchange'])(
+  'label and aria-pressed follow %s', async (evt) => {
+    const { a, btn } = setup();
+    await a.playItem(item);
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+    document.webkitFullscreenElement = document.body;
+    document.dispatchEvent(new Event(evt));
+    expect(btn.getAttribute('aria-pressed')).toBe('true');
+    expect(btn.getAttribute('aria-label')).toBe('Exit fullscreen');
+    expect(btn.textContent).toBe('Exit fullscreen');
+    delete document.webkitFullscreenElement;
+    document.dispatchEvent(new Event(evt));
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+    expect(btn.getAttribute('aria-label')).toBe('Fullscreen');
+  });

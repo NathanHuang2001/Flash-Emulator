@@ -8,7 +8,7 @@ A web app that takes a page URL, finds the Flash content on it, and plays it in 
 - Scans iframes (including ones created by scripts) up to a bounded depth and count, and skips known ad URLs.
 - Resolves relative and protocol-relative SWF URLs and removes duplicates.
 - Detects pages that already use Ruffle or WebGL (CreateJS) content.
-- Plays SWF files with Ruffle, loaded from a CDN. Fullscreen is supported.
+- Plays SWF files with Ruffle, loaded from a CDN at a pinned version with a Subresource Integrity check. Fullscreen is supported.
 - Keeps a history of the last 20 analyzed pages in cookies.
 - Blocks server-side request forgery (SSRF) in the proxy. The guard rejects private, loopback, link-local, and reserved IPs, validates every redirect hop, and pins the validated IP to the connection to prevent DNS rebinding.
 
@@ -38,8 +38,8 @@ Open <http://localhost:3000>, enter a page URL that contains Flash content, and 
 
 | Endpoint | Description |
 | --- | --- |
-| `POST /proxy/html` | JSON body `{ "url": "..." }`. Returns `{ html, finalUrl }` or `{ error }`. The response body is capped at 10 MB and the request times out after 15 s. |
-| `GET /proxy/swf?url=<url>` | Streams the SWF with `Access-Control-Allow-Origin: *`. The request times out after 30 s. |
+| `POST /proxy/html` | JSON body `{ "url": "..." }`. Returns `{ html, finalUrl }` or `{ error }`. The response body is capped at 10 MB, and the 15 s timeout covers the whole download. |
+| `GET /proxy/swf?url=<url>` | Streams the SWF with `Access-Control-Allow-Origin: *`. Files over 50 MB are rejected (HTTP 413), and the 30 s timeout covers the whole download. |
 
 Errors are returned as `{ "error": "<code>" }`, where the code is one of `missing_url`, `http_error`, `too_large`, `blocked`, `timeout`, or `fetch_failed`.
 
@@ -51,7 +51,6 @@ Errors are returned as `{ "error": "<code>" }`, where the code is one of `missin
 | `ssrf.js` | SSRF guard: IP checks, URL validation, and a safe `fetch`. |
 | `analyzer.js` | Client-side logic: URL validation, Flash detection, frame scanning, Ruffle loading, and history. |
 | `index.html` | The user interface. |
-| `cpu.js`, `memory.js`, `renderer.js`, `input.js`, `main.js` | Early emulator scaffolding (CPU, memory, canvas renderer, input, main loop). |
 | `tests/` | Jest unit, integration, and property-based tests. |
 
 ## Testing

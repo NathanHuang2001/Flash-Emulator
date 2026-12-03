@@ -34,12 +34,50 @@ describe('auto-select Ruffle first', () => {
     expect(document.querySelector('iframe')).toBeNull();
   });
 
-  it('2 Flash + 1 WebGL selects nothing', async () => {
+  it('2 Flash + 1 WebGL selects the first Flash item (task 23.2)', async () => {
     const a = setup(swf('a') + swf('b'), GL);
     await a.analyze(PAGE);
     expect(a.state.items).toHaveLength(3);
+    expect(a.state.selectedIndex).toBe(0);
+    expect(a.state.items[0].kind).not.toBe('webgl');
+    expect(ruffleScripts()).toHaveLength(1);
+  });
+
+  it('3 Flash + 2 WebGL selects the first Flash item', async () => {
+    const a = setup(swf('a') + swf('b') + swf('c'), [{ engine: 'unity' }, { engine: 'unity', pageUrl: 'https://site.example/game2' }]);
+    await a.analyze(PAGE);
+    expect(a.state.items).toHaveLength(5);
+    expect(a.state.items.filter((i) => i.kind === 'webgl')).toHaveLength(2);
+    expect(a.state.selectedIndex).toBe(0);
+    expect(a.state.items[0].kind).not.toBe('webgl');
+  });
+
+  it('Remembered_URL overrides the first-Flash rule (Flash and WebGL present)', async () => {
+    const a = setup(swf('a') + swf('b'), GL);
+    a.history.add({ url: PAGE, itemCount: 3, lastSwf: 'https://site.example/b.swf' });
+    await a.analyze(PAGE);
+    expect(a.state.items[a.state.selectedIndex].absoluteUrl).toBe('https://site.example/b.swf');
+    expect(a.state.selectedIndex).toBe(1);
+  });
+
+  it('Remembered_URL can select the WebGL item', async () => {
+    const a = setup(swf('a') + swf('b'), GL);
+    a.history.add({ url: PAGE, itemCount: 3, lastSwf: PAGE });
+    await a.analyze(PAGE);
+    expect(a.state.items[a.state.selectedIndex].kind).toBe('webgl');
+  });
+
+  it('a Remembered_URL matching no Item falls back to the rest of the precedence', async () => {
+    const a = setup(swf('a') + swf('b'), GL);
+    a.history.add({ url: PAGE, itemCount: 3, lastSwf: 'https://site.example/gone.swf' });
+    await a.analyze(PAGE);
+    expect(a.state.selectedIndex).toBe(0);
+  });
+
+  it('2 Flash only, no Remembered_URL: nothing is selected', async () => {
+    const a = setup(swf('a') + swf('b'), []);
+    await a.analyze(PAGE);
     expect(a.state.selectedIndex).toBeNull();
-    expect(ruffleScripts()).toHaveLength(0);
   });
 
   it('WebGL only (1 item) is auto-selected', async () => {
@@ -66,7 +104,6 @@ describe('auto-select Ruffle first', () => {
     const panel = document.getElementById('player-panel');
     expect(panel.querySelectorAll('ruffle-player')).toHaveLength(0);
     expect(panel.querySelector('iframe')).not.toBeNull();
-    expect(document.getElementById('webgl-open-link').hidden).toBe(false);
     expect(document.getElementById('flash-list').children).toHaveLength(2);
   });
 });

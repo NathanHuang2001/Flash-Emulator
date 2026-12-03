@@ -1,0 +1,8 @@
+.git
+.kiro
+node_modules
+tests
+*.pem
+Dockerfile
+.dockerignore
+README.md

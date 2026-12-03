@@ -5,8 +5,9 @@ import {
   FlashAnalyzer,
   HistoryStore,
   createMemoryCookieJar,
-  cleanupLegacyStorage,
   formatRelativeTime,
+  extractPageTitle,
+  titleFromUrl,
   _resetRuffleState,
 } from '../analyzer.js';
 
@@ -27,6 +28,31 @@ const names = (jar) => jar.get().split('; ').filter(Boolean).map((c) => c.split(
 
 beforeEach(() => { t = 1_000_000; });
 
+describe('game titles', () => {
+  test('extractPageTitle reads, decodes, collapses and truncates', () => {
+    expect(extractPageTitle('<html><head><TITLE lang="en">  A &lt;B&gt;\n C </TITLE>')).toBe('A <B> C');
+    expect(extractPageTitle('<p>no title</p>')).toBeNull();
+    expect(extractPageTitle('<title>   </title>')).toBeNull();
+    const long = extractPageTitle(`<title>${'x'.repeat(200)}</title>`);
+    expect(long).toHaveLength(60);
+    expect(long.endsWith('\u2026')).toBe(true);
+  });
+  test('titleFromUrl names a game from the path, else the host', () => {
+    expect(titleFromUrl('https://www.site.com/games/super-mario_bros.html')).toBe('Super Mario Bros');
+    expect(titleFromUrl('https://www.site.com/play/12345')).toBe('site.com');
+    expect(titleFromUrl('https://site.com/')).toBe('site.com');
+    expect(titleFromUrl('https://site.com/index.php')).toBe('site.com');
+    expect(titleFromUrl('not a url')).toBe('not a url');
+  });
+  test('HistoryStore keeps titles across add/setLastSwf and survives a reload', () => {
+    const jar = createMemoryCookieJar();
+    const h = mk(jar);
+    h.add({ url: page(1), itemCount: 1, title: 'Cool Game' });
+    h.setLastSwf(page(1), 'http://x/a.swf');
+    h.add({ url: page(1), itemCount: 2 });
+    expect(mk(jar).get(page(1))).toMatchObject({ title: 'Cool Game', lastSwf: 'http://x/a.swf', itemCount: 2 });
+  });
+});
 describe('HistoryStore (cookies)', () => {
   test('adds newest first and dedupes by URL (moved to top)', () => {
     const h = mk();
@@ -72,16 +98,27 @@ describe('HistoryStore (cookies)', () => {
     }
   });
 
-  test('over the chunk budget drops the oldest entries until it fits', () => {
+  test('over the chunk budget drops nothing and writes more chunks', () => {
     const jar = createMemoryCookieJar();
-    const h = mk(jar, { maxChunks: 2, chunkSize: 400 });
+    const opts = { maxChunks: 2, chunkSize: 400 };
+    const h = mk(jar, opts);
     const urls = [1, 2, 3, 4, 5, 6].map((i) => longUrl(i, 300));
     urls.forEach((u) => h.add({ url: u, itemCount: 1 }));
-    const got = mk(jar, { maxChunks: 2, chunkSize: 400 }).list().map((e) => e.url);
-    expect(got.length).toBeGreaterThan(0);
-    expect(got.length).toBeLessThan(6);
-    expect(got).toEqual(urls.slice().reverse().slice(0, got.length)); // newest kept
-    expect(names(jar).filter((n) => /^fpa_h\d+$/.test(n)).length).toBeLessThanOrEqual(2);
+    const got = mk(jar, opts).list().map((e) => e.url);
+    expect(got).toEqual(urls.slice().reverse());
+    expect(names(jar).filter((n) => /^fpa_h\d+$/.test(n)).length).toBeGreaterThan(2);
+  });
+
+  test('over the chunk budget shortens titles before adding chunks', () => {
+    const jar = createMemoryCookieJar();
+    const opts = { maxChunks: 1, chunkSize: 600 };
+    const h = mk(jar, opts);
+    const title = 'T'.repeat(80);
+    for (let i = 0; i < 4; i++) h.add({ url: page(i), itemCount: 1, title });
+    expect(names(jar).filter((n) => /^fpa_h\d+$/.test(n))).toEqual(['fpa_h0']);
+    const got = mk(jar, opts).list();
+    expect(got).toHaveLength(4);
+    expect(got[0].title.length).toBeLessThan(60);
   });
 
   test('stale higher-numbered chunk cookies are expired', () => {
@@ -103,6 +140,17 @@ describe('HistoryStore (cookies)', () => {
     const n = Number(jar2.get().match(/fpa_hn=(\d+)/)[1]);
     expect(names(jar2).filter((k) => /^fpa_h\d+$/.test(k))).toEqual(Array.from({ length: n }, (_, i) => `fpa_h${i}`));
     expect(n).toBeLessThan(before);
+  });
+
+  test('reads three or more chunks joined in order', () => {
+    const entries = [1, 2, 3].map((i) => ({ u: page(i), n: i, t: 1000 + i }));
+    const enc = encodeURIComponent(JSON.stringify(entries));
+    const size = Math.ceil(enc.length / 4);
+    const parts = [0, 1, 2, 3].map((i) => enc.slice(i * size, (i + 1) * size));
+    const jar = createMemoryCookieJar();
+    parts.forEach((p, i) => jar.set(`fpa_h${i}=${p}; path=/`));
+    jar.set('fpa_hn=4; path=/');
+    expect(mk(jar).list().map((e) => e.url)).toEqual([page(1), page(2), page(3)]);
   });
 
   test('missing, corrupt, partial or hostile cookies read as empty and never throw', () => {
@@ -196,20 +244,7 @@ describe('HistoryStore (cookies)', () => {
   });
 });
 
-describe('cleanupLegacyStorage and helpers', () => {
-  test('expires fpa_last and removes only the two old localStorage keys', () => {
-    const jar = createMemoryCookieJar();
-    jar.set('fpa_last=abc; path=/');
-    const removed = [];
-    const storage = { removeItem: (k) => removed.push(k), getItem: jest.fn(), setItem: jest.fn(), key: jest.fn(), clear: jest.fn() };
-    cleanupLegacyStorage({ cookies: jar, storage });
-    expect(jar.get()).toBe('');
-    expect(removed).toEqual(['fpa.history.v1', 'fpa.saves.v1']);
-    expect(storage.getItem).not.toHaveBeenCalled();
-    expect(storage.setItem).not.toHaveBeenCalled();
-    expect(() => cleanupLegacyStorage({ cookies: jar, storage: { removeItem() { throw new Error('x'); } } })).not.toThrow();
-  });
-
+describe('helpers', () => {
   test('formatRelativeTime', () => {
     const now = 10_000_000_000;
     expect(formatRelativeTime(now - 5000, now)).toBe('just now');
@@ -253,7 +288,9 @@ describe('FlashAnalyzer + History UI', () => {
     await analyzer.analyze(page(1));
     expect(rows()).toHaveLength(1);
     const row = rows()[0];
-    expect(row.querySelector('.history-url').textContent).toBe(page(1));
+    expect(row.querySelector('.history-title').textContent).toBe('P1'); // no page <title>: named from the URL
+    expect(row.querySelector('.history-host').textContent).toBe('example.com');
+    expect(row.title).toBe(page(1));
     expect(row.querySelector('.history-count').textContent).toBe('1 SWF');
     expect(row.querySelector('.history-delete').getAttribute('aria-label')).toBe(`Remove ${page(1)} from history`);
     expect(row.querySelector('.history-badge').textContent).toBe('Continue'); // lastSwf saved
@@ -261,6 +298,15 @@ describe('FlashAnalyzer + History UI', () => {
     expect(jar.get()).toContain('fpa_hn=1');
   });
 
+  test('uses the page <title> as the game name and keeps it when re-analyzed without one', async () => {
+    build();
+    fetchHtml.mockResolvedValueOnce({ ok: true, html: '<title> Super &amp;  Mario\n World </title>' });
+    await analyzer.analyze(page(1));
+    expect(rows()[0].querySelector('.history-title').textContent).toBe('Super & Mario World');
+    expect(history.get(page(1)).title).toBe('Super & Mario World');
+    await analyzer.analyze(page(1)); // fetch now returns html with no <title>
+    expect(rows()[0].querySelector('.history-title').textContent).toBe('Super & Mario World');
+  });
   test('does not record pages with zero Flash items or failed fetches', async () => {
     build([]);
     await analyzer.analyze(page(1));
@@ -274,7 +320,8 @@ describe('FlashAnalyzer + History UI', () => {
     const evil = 'https://e.com/<img/src=x/onerror=alert(1)>';
     await analyzer.analyze(evil);
     expect(document.querySelector('#history-list img')).toBeNull();
-    expect(rows()[0].querySelector('.history-url').textContent).toBe(evil);
+    expect(rows()[0].querySelector('.history-title').textContent).toBe('Onerror=Alert(1)>'); // last path segment, as text
+    expect(rows()[0].title).toBe(evil);
   });
 
   test('clicking a row (and Enter/Space) refills the input and re-analyzes', async () => {

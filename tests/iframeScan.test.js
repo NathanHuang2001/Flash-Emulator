@@ -152,14 +152,41 @@ describe('FlashAnalyzer frame scanning', () => {
 });
 
 describe('scanFrames', () => {
-  it('rejects with AbortError when the signal is aborted', async () => {
+  it('discards all Frame-derived Items when the signal is aborted (10.5, 10.8)', async () => {
     const c = new AbortController();
-    const p = scanFrames({
-      html: '<iframe src="/f.html"></iframe>', pageUrl: P, signal: c.signal,
-      fetchHtml: async () => { c.abort(); return { ok: true, html: '' }; },
-      detectItems: () => [],
+    const r = await scanFrames({
+      html: '<iframe src="/f.html"></iframe><iframe src="/g.html"></iframe>', pageUrl: P, signal: c.signal,
+      fetchHtml: async () => { c.abort(); return { ok: true, html: 'x' }; },
+      detectItems: () => [{ url: 'https://e.com/a.swf' }],
     });
-    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    expect(r.items).toEqual([]);
+    expect(r.webglItems).toEqual([]);
+    expect(r.framesScanned).toBe(0);
+  });
+
+  it('keeps page-level results out of scanFrames and drops frame items when aborted mid-scan', async () => {
+    const c = new AbortController();
+    let calls = 0;
+    const r = await scanFrames({
+      html: Array.from({ length: 4 }, (_, i) => `<iframe src="/f${i}.html"></iframe>`).join(''),
+      pageUrl: P, signal: c.signal,
+      fetchHtml: async () => { if (++calls === 2) c.abort(); return { ok: true, html: 'x' }; },
+      detectItems: () => [{ url: 'https://e.com/a.swf' }],
+    });
+    expect(r.items).toEqual([]);
+    expect(r.framesScanned).toBe(0);
+  });
+
+  it('scans all 5 real frames on a page with 5 ads plus 5 real frames (10.3, 10.12)', async () => {
+    const ads = Array.from({ length: 5 }, (_, i) => `<iframe src="https://ads${i}.example.com/a.html"></iframe>`).join('');
+    const real = Array.from({ length: 5 }, (_, i) => `<iframe src="/r${i}.html"></iframe>`).join('');
+    const pages = { [P]: ads + real };
+    for (let i = 0; i < 5; i++) pages[`https://site.example/r${i}.html`] = swf(`r${i}`);
+    const { a, fetched } = setup(pages);
+    await a.analyze(P);
+    expect(fetched.filter((u) => /\/r\d\.html$/.test(u))).toHaveLength(5);
+    expect(fetched.some((u) => u.includes('ads'))).toBe(false);
+    expect(urls(a)).toHaveLength(5);
   });
 
   it('limits concurrency to 3', async () => {

@@ -208,6 +208,10 @@ export function extractAwayflSwfs(text) {
     }
     const pathRe = /["']?\bpath["']?\s*:\s*(?:"([^"\\\s]+?\.swf(?:[?#][^"\\\s]*)?)"|'([^'\\\s]+?\.swf(?:[?#][^'\\\s]*)?)')/i;
     const nameRe = /["']?\bname["']?\s*:\s*(?:"([^"]*)"|'([^']*)')/i;
+    // Positions of every `binary: [` opener, found once (matches arrive in
+    // ascending order, so a moving pointer finds the nearest one before each group).
+    const binaryOpens = Array.from(text.matchAll(/["']?binary["']?\s*:\s*\[/gi), (b) => b.index);
+    let bi = -1;
     for (const m of text.matchAll(/\{[^{}]*\.swf[^{}]*\}/gi)) {
       const group = m[0];
       const pm = pathRe.exec(group);
@@ -215,9 +219,12 @@ export function extractAwayflSwfs(text) {
       const raw = pm[1] ?? pm[2];
       const isGame = /["']?resourceType["']?\s*:\s*["']GAME["']/i.test(group);
       if (!isGame) {
-        const before = text.slice(Math.max(0, m.index - 20000), m.index);
-        const open = before.search(/["']?binary["']?\s*:\s*\[(?![\s\S]*["']?binary["']?\s*:\s*\[)/i);
-        if (open < 0 || before.indexOf(']', open) !== -1) continue;
+        // Nearest `binary: [` within 20000 chars before the group, and no `]` between.
+        while (bi + 1 < binaryOpens.length && binaryOpens[bi + 1] < m.index) bi++;
+        const open = bi >= 0 ? binaryOpens[bi] : -1;
+        if (open < 0 || open < m.index - 20000) continue;
+        const close = text.indexOf(']', open);
+        if (close !== -1 && close < m.index) continue;
       }
       const nm = nameRe.exec(group);
       const name = nm ? (nm[1] ?? nm[2] ?? '') : '';
@@ -243,7 +250,7 @@ export function extractSwfUrlsFromScript(text, opts) {
   const out = [];
   if (!opts || opts.awayfl !== false) {
     const aw = extractAwayflSwfs(text);
-    out.push(...(aw.games.length ? aw.games : aw.others));
+    out.push(...aw.games, ...aw.others);
   }
   try {
     if (/\.swf/i.test(text) && looksLikeJson(text, opts)) {
@@ -489,6 +496,7 @@ function collectRawSwfUrls(html, depth) {
   // --- Ruffle API usage in inline scripts and attribute values ---
   const awayGames = [];
   const awayOthers = [];
+  const embeddedMarkup = []; // attribute values holding Flash markup, scanned after this pass
   for (const el of doc.querySelectorAll('*')) {
     if (el.localName === 'script' && !el.hasAttribute('src')) {
       const aw = extractAwayflSwfs(el.textContent);
@@ -498,26 +506,22 @@ function collectRawSwfUrls(html, depth) {
     }
     for (const attr of Array.from(el.attributes)) {
       const v = attr.value;
-      if (v && v.length <= MAX_SCRIPT_LENGTH && /\.swf/i.test(v) && !v.includes('<')) {
-        rawUrls.push(...extractSwfUrlsFromScript(v).map((raw) => ({ raw })));
+      if (!v) continue;
+      if (!v.includes('<')) {
+        if (v.length <= MAX_SCRIPT_LENGTH && /\.swf/i.test(v)) {
+          rawUrls.push(...extractSwfUrlsFromScript(v).map((raw) => ({ raw })));
+        }
+      } else if (depth < MAX_EMBED_DEPTH && /\.swf|x-shockwave-flash|vnd\.adobe\.flash\.movie|ruffle-/i.test(v)) {
+        embeddedMarkup.push(v);
       }
     }
   }
 
-  // AwayFL config entries: GAME entries win; other .swf entries only if no GAME entry on the page.
-  rawUrls.push(...(awayGames.length ? awayGames : awayOthers).map((raw) => ({ raw })));
+  // AwayFL config entries: GAME entries are ordered first, followed by other .swf entries (Req 9.12).
+  rawUrls.push(...[...awayGames, ...awayOthers].map((raw) => ({ raw })));
 
   // --- Embedded markup: attribute values containing HTML with Flash ---
-  if (depth < MAX_EMBED_DEPTH) {
-    for (const el of doc.querySelectorAll('*')) {
-      for (const attr of Array.from(el.attributes)) {
-        const v = attr.value;
-        if (!v || !v.includes('<')) continue;
-        if (!/\.swf|x-shockwave-flash|vnd\.adobe\.flash\.movie|ruffle-/i.test(v)) continue;
-        rawUrls.push(...collectRawSwfUrls(v, depth + 1));
-      }
-    }
-  }
+  for (const v of embeddedMarkup) rawUrls.push(...collectRawSwfUrls(v, depth + 1));
 
   return rawUrls;
 }
@@ -560,10 +564,16 @@ export async function fetchHtml(url, options = {}) {
     return out;
   }
 
-  const target = (data && data.url) || url;
+  const target = (data && typeof data.url === 'string' && data.url) || url;
   switch (data && data.error) {
-    case 'http_error':
-      return { ok: false, message: `HTTP ${data.status} from ${target}` };
+    case 'http_error': {
+      // Requirement 2.5: only a real HTTP status (>= 100) is reported as such.
+      const status = data.status;
+      if (typeof status === 'number' && Number.isInteger(status) && status >= 100) {
+        return { ok: false, message: `HTTP ${status} from ${target}` };
+      }
+      return { ok: false, message: `Failed to fetch ${target}` };
+    }
     case 'timeout':
       return { ok: false, message: `Request timed out for ${target}` };
     case 'too_large':
@@ -602,6 +612,22 @@ export function isFullscreenActive() {
   return !!(document.fullscreenElement || document.webkitFullscreenElement);
 }
 
+/**
+ * Task 23.1 — two Items are the same Item when they have the same kind
+ * (Flash or WebGL) and the same URL, compared case-insensitively.
+ * Requirements: 5.9, 5.10, 5.11
+ * @param {{ kind?: string, absoluteUrl?: string } | null | undefined} a
+ * @param {{ kind?: string, absoluteUrl?: string } | null | undefined} b
+ * @returns {boolean}
+ */
+export function isSameItem(a, b) {
+  if (!a || !b) return false;
+  const kindOf = (i) => (i.kind === 'webgl' ? 'webgl' : 'flash');
+  if (kindOf(a) !== kindOf(b)) return false;
+  if (typeof a.absoluteUrl !== 'string' || typeof b.absoluteUrl !== 'string') return false;
+  return a.absoluteUrl.toLowerCase() === b.absoluteUrl.toLowerCase();
+}
+
 export class FlashAnalyzer {
   /**
    * @param {{
@@ -613,7 +639,6 @@ export class FlashAnalyzer {
   constructor(options = {}) {
     this._elements = options.elements || {};
     this._fetchHtml = options.fetchHtml || fetchHtml;
-    this._detectFlash = options.detectFlash || detectFlash;
     // Items with flashvars/base. When only a (URL-only) detectFlash stub is injected, wrap it.
     this._detectItems = options.detectFlashItems ||
       (options.detectFlash ? (h, b) => options.detectFlash(h, b).map((url) => ({ url })) : detectFlashItems);
@@ -626,10 +651,69 @@ export class FlashAnalyzer {
     this._runId = 0;
     this._playId = 0;
     this._player = null;
+    this._loadedItem = null; // Loaded_Item (Task 23.1)
     this.history = options.history || new HistoryStore({ cookies: createMemoryCookieJar() }); // in-memory unless injected
     this.state = FlashAnalyzer._initialState();
     // Task 9.2 — default selection hook plays the SWF via Ruffle.
     this.onSelect = (item) => this.playItem(item);
+    // Requirements 5.8, 7.12: route loadRuffle's load-error message through _renderStatus.
+    ruffleStatusSink = (message) => this._renderStatus(message);
+    // Task 21.1: audio-blocked detection (see installAudioContextTracker).
+    this._audioPlayId = 0; // playId of the Flash item whose SWF finished loading
+    this._audioShownFor = null; // context the audio-blocked message was already shown for
+    this._unsubAudio = onAudioContextActivity(() => this._checkAudioBlocked());
+  }
+
+  /**
+   * Task 21.1 — when the loaded SWF's AudioContext is suspended (permission
+   * granted, autoplay policy blocking output), show the audio-blocked message
+   * with a retry control. Denied permission or no audio context: no message.
+   * Requirements: 5.12, 5.13, 5.18
+   */
+  _checkAudioBlocked() {
+    if (!this._audioPlayId || this._audioPlayId !== this._playId) return;
+    const ctx = getBlockedAudioContext();
+    if (!ctx || this._audioShownFor === ctx) return;
+    this._showAudioBlocked(ctx);
+  }
+
+  /**
+   * Display the audio-blocked message plus retry button and start the single
+   * 10 s removal timer. _renderStatus cancels any earlier timer and control.
+   * Requirements: 5.18, 5.19, 5.20, 7.12
+   * @param {any} ctx the suspended AudioContext
+   */
+  _showAudioBlocked(ctx) {
+    this._audioShownFor = ctx;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Retry audio';
+    button.addEventListener('click', () => this._retryAudio(ctx));
+    this._renderStatus(AUDIO_BLOCKED_MESSAGE, { control: button });
+    const st = this._status;
+    st.timerId = setTimeout(() => {
+      st.timerId = null;
+      this._clearStatus();
+    }, AUDIO_BLOCKED_TIMEOUT_MS);
+  }
+
+  /**
+   * Retry: resume the context from the click gesture. Success removes message
+   * and control and hides the bar; failure redisplays both and restarts the timer.
+   * Requirement: 5.19
+   * @param {any} ctx
+   */
+  async _retryAudio(ctx) {
+    let ok = false;
+    try {
+      await ctx.resume();
+      ok = ctx.state === 'running';
+    } catch { ok = false; }
+    if (ok) {
+      if (this._status && this._status.message === AUDIO_BLOCKED_MESSAGE) this._clearStatus();
+    } else {
+      this._showAudioBlocked(ctx);
+    }
   }
 
   /**
@@ -640,12 +724,16 @@ export class FlashAnalyzer {
    * @returns {Promise<void>}
    */
   async playItem(item) {
+    // Task 23.1: the Loaded_Item is already loaded (or loading): keep the player,
+    // and do not start a new play (so an in-flight load stays current).
+    // Requirements: 5.9, 5.10, 5.11
+    if (isSameItem(this._loadedItem, item)) return;
     const playId = ++this._playId;
     if (item && item.kind === 'webgl') {
       this._playWebgl(item);
       return;
     }
-    // Leaving a WebGL game: drop its iframe and "Open in new tab" link right away.
+    // Leaving a WebGL game: drop its iframe right away.
     if (this._webglActive) this._clearWebgl();
     const swfUrl = item.absoluteUrl;
     try {
@@ -662,8 +750,10 @@ export class FlashAnalyzer {
       // Destroy the previous player before creating a new one.
       if (this._player && typeof this._player.remove === 'function') this._player.remove();
       this._player = null;
+      this._loadedItem = null;
       panel.innerHTML = '';
       this._updateFullscreenUI();
+      this._loadedItem = item; // the load starts here (Requirement 5.9)
 
       const player = window.RufflePlayer.newest().createPlayer();
       // Fill the panel; the panel's aspect-ratio (4/3 until the SWF's stage
@@ -685,6 +775,11 @@ export class FlashAnalyzer {
       if (item.flashvars) await player.load({ url: item.proxyUrl, parameters: item.flashvars });
       else await player.load(item.proxyUrl);
       if (playId === this._playId) {
+        // Task 21.1: check for blocked audio now, shortly after load, and on statechange.
+        this._audioPlayId = playId;
+        this._audioShownFor = null;
+        setTimeout(() => this._checkAudioBlocked(), AUDIO_CHECK_DELAY_MS);
+        this._checkAudioBlocked();
         const w = Number(player.metadata && player.metadata.width);
         const h = Number(player.metadata && player.metadata.height);
         if (w > 0 && h > 0) panel.style.aspectRatio = `${w} / ${h}`;
@@ -694,6 +789,7 @@ export class FlashAnalyzer {
       if (playId === this._playId) {
         this._renderStatus(`Failed to load SWF: ${swfUrl}`);
         this._player = null;
+        this._loadedItem = null; // failed load: selecting it again retries
         this._updateFullscreenUI();
       }
     }
@@ -704,39 +800,16 @@ export class FlashAnalyzer {
     const panel = this._el('playerPanel', 'player-panel');
     if (this._player && typeof this._player.remove === 'function') this._player.remove();
     this._player = null;
+    this._loadedItem = null;
     if (panel) panel.innerHTML = '';
     return panel;
   }
 
-  /** Remove a WebGL iframe, hide the open-link, and reset WebGL state. */
+  /** Remove a WebGL iframe and reset WebGL state. */
   _clearWebgl() {
     this._clearPlayer();
     this._webglActive = false;
-    this._setOpenLink(null);
     this._updateFullscreenUI();
-  }
-
-  /** Create/show (url given) or hide the "Open in new tab" link above the panel. */
-  _setOpenLink(url) {
-    let link = typeof document !== 'undefined' ? document.getElementById('webgl-open-link') : null;
-    if (!link) {
-      if (!url) return;
-      const panel = this._el('playerPanel', 'player-panel');
-      if (!panel || !panel.parentNode) return;
-      link = document.createElement('a');
-      link.id = 'webgl-open-link';
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = 'Open in new tab';
-      link.hidden = true;
-      panel.parentNode.insertBefore(link, panel);
-    }
-    if (url) {
-      link.href = url;
-      link.hidden = false;
-    } else {
-      link.hidden = true;
-    }
   }
 
   /**
@@ -753,7 +826,6 @@ export class FlashAnalyzer {
     let u = null;
     try { u = new URL(item.absoluteUrl); } catch { /* invalid */ }
     if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) {
-      this._setOpenLink(null);
       this._renderStatus(`Cannot embed ${item.absoluteUrl}: only http(s) URLs are allowed.`);
       this._updateFullscreenUI();
       return;
@@ -778,10 +850,7 @@ export class FlashAnalyzer {
     panel.style.aspectRatio = '16 / 9';
     panel.appendChild(frame);
     this._player = frame; // fullscreen target + destroyed by the normal lifecycle
-    this._setOpenLink(u.href);
-    this._renderStatus(
-      `Playing ${u.href} in an embedded frame. If it stays blank the site blocks embedding; use Open in new tab.`
-    );
+    this._loadedItem = item;
     this._updateFullscreenUI();
   }
 
@@ -814,23 +883,42 @@ export class FlashAnalyzer {
       list.appendChild(li);
     }
     const now = Date.now();
+    const mk = (tag, cls, text) => {
+      const el = document.createElement(tag);
+      el.className = cls;
+      if (text !== undefined) el.textContent = text;
+      return el;
+    };
     for (const e of entries) {
+      const title = e.title || titleFromUrl(e.url);
       const li = document.createElement('li');
       li.className = 'history-item';
       li.dataset.url = e.url;
       li.tabIndex = 0;
-      const mk = (tag, cls, text) => {
-        const el = document.createElement(tag);
-        el.className = cls;
-        el.textContent = text;
-        return el;
-      };
-      li.appendChild(mk('span', 'history-url', e.url));
-      if (e.lastSwf) li.appendChild(mk('span', 'history-badge', 'Continue'));
-      li.appendChild(mk('span', 'history-count', `${e.itemCount} SWF${e.itemCount === 1 ? '' : 's'}`));
+      li.title = e.url; // full address on hover
+      // Colored initial tile; the hue is derived from the title so each game keeps its color.
+      const tile = mk('span', 'history-tile', (title.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase());
+      let hue = 0;
+      for (const ch of title) hue = (hue * 31 + ch.codePointAt(0)) % 360;
+      tile.style.setProperty('--hue', String(hue));
+      tile.setAttribute('aria-hidden', 'true');
+      li.appendChild(tile);
+
+      const info = mk('span', 'history-info');
+      const head = mk('span', 'history-head');
+      head.appendChild(mk('span', 'history-title', title));
+      if (e.lastSwf) head.appendChild(mk('span', 'history-badge', 'Continue'));
+      info.appendChild(head);
+      const meta = mk('span', 'history-meta');
+      const host = hostOf(e.url);
+      if (host) meta.appendChild(mk('span', 'history-host', host));
+      meta.appendChild(mk('span', 'history-count', `${e.itemCount} SWF${e.itemCount === 1 ? '' : 's'}`));
       const date = mk('span', 'history-date', formatRelativeTime(e.timestamp, now));
       date.title = new Date(e.timestamp).toISOString();
-      li.appendChild(date);
+      meta.appendChild(date);
+      info.appendChild(meta);
+      li.appendChild(info);
+
       const del = mk('button', 'history-delete', '\u2715');
       del.type = 'button';
       del.setAttribute('aria-label', `Remove ${e.url} from history`);
@@ -846,13 +934,16 @@ export class FlashAnalyzer {
     return this._player || this._el('playerPanel', 'player-panel');
   }
 
-  /** Enable/disable/hide the fullscreen button and sync its label. */
+  /**
+   * Sync the fullscreen button's label and disabled state. The button is never
+   * hidden or disabled by API support; it is disabled only without a Player
+   * (Requirements 13.1, 13.2).
+   */
   _updateFullscreenUI() {
     const btn = this._el('fullscreenBtn', 'fullscreen-btn');
     if (!btn) return;
-    const supported = isFullscreenSupported();
-    btn.hidden = !supported;
-    btn.disabled = !supported || !this._player;
+    btn.hidden = false;
+    btn.disabled = !this._player;
     const active = isFullscreenActive();
     const label = active ? 'Exit fullscreen' : 'Fullscreen';
     btn.setAttribute('aria-label', label);
@@ -862,20 +953,24 @@ export class FlashAnalyzer {
   }
 
   /**
-   * Enter fullscreen on the player, or exit if already fullscreen.
+   * Enter fullscreen on the player, or exit if already fullscreen. The standard
+   * or webkit API is chosen at request time; a missing API or a thrown/rejected
+   * request shows "Fullscreen unavailable." (Requirements 13.3–13.6, 13.9).
    * @returns {Promise<void>}
    */
   async toggleFullscreen() {
-    if (typeof document === 'undefined' || !isFullscreenSupported()) return;
+    if (typeof document === 'undefined') return;
     try {
       if (isFullscreenActive()) {
         const exit = document.exitFullscreen || document.webkitExitFullscreen;
-        if (exit) await exit.call(document);
+        if (!exit) throw new Error('no fullscreen exit API');
+        await exit.call(document);
       } else {
         const target = this._fullscreenTarget();
         if (!target || (!this._player && !target.firstChild)) return;
         const req = target.requestFullscreen || target.webkitRequestFullscreen;
-        if (req) await req.call(target);
+        if (!req) throw new Error('no fullscreen API');
+        await req.call(target);
       }
     } catch {
       this._renderStatus('Fullscreen unavailable.');
@@ -897,6 +992,22 @@ export class FlashAnalyzer {
     return typeof document !== 'undefined' ? document.getElementById(id) : null;
   }
 
+  /**
+   * Clear the URL input text (Req 1.8). Called on every Terminal_Event.
+   */
+  _clearUrlInput() {
+    const input = this._el('urlInput', 'url-input');
+    if (input) input.value = '';
+  }
+
+  /**
+   * Enable or disable `#url-input` and `#analyze-btn` together. Both elements are
+   * resolved first and then written back to back, with no await between, so no
+   * observer sees one control changed and the other not (Req 1.4, 1.9, 1.11, 1.14).
+   * Only the newest analysis, or a Terminal_Event, may call this with `false`; a
+   * Replaced_Analysis must return through its `stale()` guard without calling it.
+   * @param {boolean} disabled
+   */
   _setControlsDisabled(disabled) {
     const input = this._el('urlInput', 'url-input');
     const btn = this._el('analyzeBtn', 'analyze-btn');
@@ -904,15 +1015,48 @@ export class FlashAnalyzer {
     if (btn) btn.disabled = disabled;
   }
 
-  _renderStatus(message) {
+  /**
+   * Single writer for the Status Bar (Requirements 7.2, 7.11, 7.12, 7.14).
+   * A new message replaces the text, removes any previous control, cancels any
+   * pending timer and shows the bar. The bar is hidden only while it has no
+   * message. State is kept in `this._status = { message, control, timerId }`.
+   * @param {string} message
+   * @param {{ control?: any }} [opts] `control`: element appended to the bar.
+   */
+  _renderStatus(message, { control = null } = {}) {
+    const st = this._status || (this._status = { message: '', control: null, timerId: null });
+    if (st.timerId != null) { clearTimeout(st.timerId); st.timerId = null; }
+    if (st.control) {
+      if (typeof st.control.remove === 'function') st.control.remove();
+      st.control = null;
+    }
+    st.message = message || '';
     const bar = this._el('statusBar', 'status-bar');
-    if (bar) bar.textContent = message;
+    if (!bar) return;
+    bar.textContent = st.message;
+    if (control && typeof bar.appendChild === 'function') {
+      bar.appendChild(control);
+      st.control = control;
+    }
+    bar.hidden = !st.message;
+  }
+
+  /** Internal: clear the Status Bar message and control, and hide the bar. */
+  _clearStatus() {
+    this._renderStatus('');
   }
 
   _renderResults(items, url) {
     const list = this._el('flashList', 'flash-list');
     if (!list) return;
     list.textContent = '';
+    // The list lives in a collapsed <details>; it stays closed until the user opens it.
+    const details = typeof document !== 'undefined' ? document.getElementById('flash-details') : null;
+    if (details) details.hidden = items.length === 0;
+    const summary = typeof document !== 'undefined' ? document.getElementById('flash-summary') : null;
+    if (summary) {
+      summary.textContent = `Found Flash content (${items.length} item${items.length === 1 ? '' : 's'})`;
+    }
     if (items.length === 0) {
       const li = document.createElement('li');
       li.textContent = `No Flash content found on ${url}`;
@@ -1020,7 +1164,11 @@ export class FlashAnalyzer {
     }
   }
 
-  _fail(message) {
+  /**
+   * Report an error. `clearInput` is true for a failed analysis (Terminal_Event,
+   * Req 1.5/1.8) and false for a validation rejection (Req 1.10/1.12).
+   */
+  _fail(message, clearInput = true) {
     this.state = {
       ...FlashAnalyzer._initialState(),
       status: 'error',
@@ -1028,6 +1176,7 @@ export class FlashAnalyzer {
     };
     this._renderStatus(message);
     this._setControlsDisabled(false);
+    if (clearInput) this._clearUrlInput(); // Req 1.8 — Terminal_Event
   }
 
   /**
@@ -1039,7 +1188,7 @@ export class FlashAnalyzer {
     const check = validateUrl(url);
     if (!check.valid) {
       // Req 1.3/1.6/1.7 — controls stay enabled, no request made
-      this._fail(check.reason);
+      this._fail(check.reason, false);
       return;
     }
 
@@ -1121,7 +1270,7 @@ export class FlashAnalyzer {
       if (items.length > 0) {
         const prev = this.history.get(url);
         resume = prev && prev.lastSwf ? items.findIndex((i) => i.absoluteUrl === prev.lastSwf) : -1;
-        this.history.add({ url, itemCount: items.length });
+        this.history.add({ url, itemCount: items.length, title: extractPageTitle(result.html) });
         this._renderHistory();
       }
       let usesRuffle = false;
@@ -1141,17 +1290,23 @@ export class FlashAnalyzer {
               : `Found ${items.length} item${items.length === 1 ? '' : 's'} on ${url} ` +
                 `(${flashItems.length} Flash, ${webglItems.length} WebGL)`) +
               (fromFrames > 0 ? ` (including ${fromFrames} from embedded frames)` : '') +
-              (usesRuffle ? ' (page embeds Ruffle)' : '')
+              (usesRuffle ? ' (page embeds Ruffle)' : ''),
       );
       this._setControlsDisabled(false);
-      // Req 4.4 — auto-select when exactly one item was found
-      if (items.length === 1) this.selectItem(0);
-      else if (resume >= 0) this.selectItem(resume); // resume the saved game
-      else if (flashItems.length === 1 && webglItems.length > 0) this.selectItem(0); // Ruffle first
+      this._clearUrlInput(); // Req 1.8 — success Terminal_Event
+      // Auto-select precedence (Req 4.3, 4.4, 4.8, 4.10, 11.4, 12.12):
+      // 1) the Remembered_URL item; 2) the first Flash item when Flash and WebGL
+      // items are both present; 3) the only item; otherwise nothing.
+      if (resume >= 0) this.selectItem(resume);
+      else if (flashItems.length >= 1 && webglItems.length >= 1) {
+        this.selectItem(items.findIndex((i) => i.kind !== 'webgl'));
+      } else if (items.length === 1) this.selectItem(0);
     } catch (err) {
       if (stale() || (err && err.name === 'AbortError')) return;
       this._fail(`Unexpected error during analysis of ${url}`);
     } finally {
+      // Replaced_Analysis (Req 1.14): touch only this run's own controller. Never
+      // enable controls, clear the input or change state here; the newer run owns them.
       if (this._controller === controller) this._controller = null;
     }
   }
@@ -1165,18 +1320,137 @@ export class FlashAnalyzer {
     this._runId++;
     this.state = FlashAnalyzer._initialState();
     this._setControlsDisabled(false);
+    this._clearUrlInput(); // Req 1.8 — abort Terminal_Event
+    // Requirements 7.8, 7.13, 7.14: replace the message with "Analysis aborted." and
+    // clear/hide the bar after 5 s. Any later _renderStatus cancels this timer.
+    this._renderStatus(ANALYSIS_ABORTED_MESSAGE);
+    this._status.timerId = setTimeout(() => {
+      this._status.timerId = null;
+      this._clearStatus();
+    }, ANALYSIS_ABORTED_DISPLAY_MS);
   }
 }
+
+export const ANALYSIS_ABORTED_MESSAGE = 'Analysis aborted.';
+export const ANALYSIS_ABORTED_DISPLAY_MS = 5000;
 
 // ---------------------------------------------------------------------------
 // Task 9.1 — loadRuffle(): lazy Ruffle CDN script injection
 // ---------------------------------------------------------------------------
 
-export const RUFFLE_CDN_URL = 'https://unpkg.com/@ruffle-rs/ruffle';
+// Pinned to one release and verified with Subresource Integrity. To upgrade, change the
+// version and recompute: openssl dgst -sha384 -binary ruffle.js | openssl base64 -A
+export const RUFFLE_CDN_URL = 'https://unpkg.com/@ruffle-rs/ruffle@0.8.0/ruffle.js';
+export const RUFFLE_INTEGRITY = 'sha384-QkUl27FYChnBloiwoEpIU1b1xXHyCq62i6CpX0taseumQpWzJjDjQAILMWBUBtTQ';
 export const RUFFLE_UNAVAILABLE_MESSAGE = 'Flash runtime unavailable. Playback blocked.';
+
+// ---------------------------------------------------------------------------
+// Task 21.1 — AudioContext tracker (audio-blocked detection)
+// ---------------------------------------------------------------------------
+
+export const AUDIO_BLOCKED_MESSAGE = 'Audio is blocked by the browser.';
+export const AUDIO_BLOCKED_TIMEOUT_MS = 10000;
+export const AUDIO_CHECK_DELAY_MS = 500;
+
+const AUDIO_TRACKER_MARK = Symbol.for('flashAnalyzer.audioTracker');
+/** The most recently created AudioContext (newest wins), or null. */
+let latestAudioContext = null;
+/** Callbacks notified on context creation and on each 'statechange'. */
+const audioStateListeners = new Set();
+/** Originals saved so tests can undo the wrapping. */
+let audioOriginals = null;
+
+/**
+ * Wrap `window.AudioContext` / `webkitAudioContext` so every context created
+ * afterwards (by Ruffle, in particular) is recorded and its state changes are
+ * reported to listeners. Guarded and idempotent: a missing constructor or a
+ * second call is a no-op.
+ *
+ * DESIGN DECISION (task 21.1, Requirements 5.12, 5.13, 5.18-5.20): Ruffle 0.8.0
+ * exposes no hook for its audio state, so the browser's autoplay policy is
+ * observed through the AudioContext Ruffle creates. A context left 'suspended'
+ * after the SWF loads means audio permission is granted but output is blocked
+ * until a user gesture. When no context is blocked (denied or no audio), no
+ * message is shown and the SWF keeps playing muted.
+ *
+ * @param {any} [win] window-like object (defaults to the global `window`)
+ * @returns {boolean} true when the wrapper was installed by this call
+ */
+export function installAudioContextTracker(win = typeof window !== 'undefined' ? window : undefined) {
+  if (!win) return false;
+  let installed = false;
+  const originals = {};
+  for (const key of ['AudioContext', 'webkitAudioContext']) {
+    const Orig = win[key];
+    if (typeof Orig !== 'function' || Orig[AUDIO_TRACKER_MARK]) continue;
+    const Wrapped = new Proxy(Orig, {
+      construct(target, args, newTarget) {
+        const ctx = Reflect.construct(target, args, newTarget === Wrapped ? target : newTarget);
+        recordAudioContext(ctx);
+        return ctx;
+      },
+      get(target, prop, receiver) {
+        if (prop === AUDIO_TRACKER_MARK) return true;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    originals[key] = Orig;
+    try { win[key] = Wrapped; installed = true; } catch { /* read-only: leave untouched */ }
+  }
+  if (installed) audioOriginals = { win, originals };
+  return installed;
+}
+
+function recordAudioContext(ctx) {
+  latestAudioContext = ctx;
+  try {
+    if (typeof ctx.addEventListener === 'function') {
+      ctx.addEventListener('statechange', () => notifyAudioListeners(ctx));
+    }
+  } catch { /* ignore */ }
+  notifyAudioListeners(ctx);
+}
+
+function notifyAudioListeners(ctx) {
+  for (const cb of [...audioStateListeners]) {
+    try { cb(ctx); } catch { /* listener errors must not break audio */ }
+  }
+}
+
+/**
+ * Register a callback for new AudioContexts and their state changes.
+ * @param {(ctx: any) => void} cb
+ * @returns {() => void} unsubscribe function
+ */
+export function onAudioContextActivity(cb) {
+  audioStateListeners.add(cb);
+  return () => audioStateListeners.delete(cb);
+}
+
+/**
+ * Return the newest tracked AudioContext when its state is 'suspended'
+ * (blocked by the autoplay policy), otherwise null.
+ * @returns {any|null}
+ */
+export function getBlockedAudioContext() {
+  return latestAudioContext && latestAudioContext.state === 'suspended' ? latestAudioContext : null;
+}
+
+/** Reset tracker state and restore the original constructors (intended for tests). */
+export function _resetAudioTracker() {
+  if (audioOriginals) {
+    const { win, originals } = audioOriginals;
+    for (const key of Object.keys(originals)) { try { win[key] = originals[key]; } catch { /* ignore */ } }
+  }
+  audioOriginals = null;
+  latestAudioContext = null;
+  audioStateListeners.clear();
+}
 
 let ruffleReady = false;
 let ruffleLoadPromise = null;
+/** Module-level status sink registered by FlashAnalyzer (its `_renderStatus`). */
+let ruffleStatusSink = null;
 
 /**
  * Lazily inject the Ruffle runtime from the official CDN. The script tag is
@@ -1193,17 +1467,27 @@ export function loadRuffle() {
   if (ruffleReady) return Promise.resolve();
   if (ruffleLoadPromise) return ruffleLoadPromise;
 
+  // Task 21.1: must be in place before Ruffle runs so its AudioContext is recorded.
+  installAudioContextTracker();
+
   ruffleLoadPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script');
     script.src = RUFFLE_CDN_URL;
+    script.integrity = RUFFLE_INTEGRITY;
+    script.crossOrigin = 'anonymous';
     script.async = true;
     script.addEventListener('load', () => {
       ruffleReady = true;
       resolve();
     });
     script.addEventListener('error', () => {
-      const bar = document.getElementById('status-bar');
-      if (bar) bar.textContent = RUFFLE_UNAVAILABLE_MESSAGE;
+      // Requirements 5.8, 7.12: report through the registered analyzer's _renderStatus.
+      if (ruffleStatusSink) {
+        ruffleStatusSink(RUFFLE_UNAVAILABLE_MESSAGE);
+      } else {
+        const bar = document.getElementById('status-bar'); // no analyzer registered
+        if (bar) bar.textContent = RUFFLE_UNAVAILABLE_MESSAGE;
+      }
       script.remove();
       ruffleLoadPromise = null;
       reject(new Error(RUFFLE_UNAVAILABLE_MESSAGE));
@@ -1268,17 +1552,16 @@ export function installGlobalErrorHandler(analyzer, win = globalThis.window) {
 // History feature — HistoryStore backed by chunked first-party cookies
 // ---------------------------------------------------------------------------
 //
-// Entries are stored as a compact JSON array of {u, n, t, s?} (url, item
-// count, timestamp in seconds, last selected SWF), URI-encoded, split into
+// Entries are stored as a compact JSON array of {u, n, t, s?, l?} (url, item
+// count, timestamp in seconds, last selected SWF, page title), URI-encoded, split into
 // cookies fpa_h0, fpa_h1, ... plus a chunk-count cookie fpa_hn.
 // Game saves are NOT handled here: Ruffle keeps them in localStorage.
 
 export const HISTORY_MAX = 20;
 export const HISTORY_COOKIE_PREFIX = 'fpa_h';
 export const HISTORY_COUNT_COOKIE = 'fpa_hn';
-export const HISTORY_CHUNK_MAX = 2; // 2 x 3000 = ~6 KB max, well under Node's 16 KB header limit
+export const HISTORY_CHUNK_MAX = 2; // preferred budget (2 x 3000 = ~6 KB); exceeded only after titles are shortened
 export const HISTORY_CHUNK_SIZE = 3000; // max encoded bytes of a chunk value
-export const LEGACY_LAST_PAGE_COOKIE = 'fpa_last';
 const COOKIE_MAX_AGE = 31536000;
 const CHUNK_NAME_RE = /^fpa_h(\d+)$/;
 
@@ -1325,28 +1608,56 @@ function parseCookies(str) {
   return out;
 }
 
+export const HISTORY_TITLE_MAX = 60;
+
+/** Collapse whitespace and cap a title at HISTORY_TITLE_MAX characters. */
+function cleanTitle(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  return t.length > HISTORY_TITLE_MAX ? t.slice(0, HISTORY_TITLE_MAX - 1).trimEnd() + '\u2026' : t;
+}
+
 /**
- * Silently remove data from older versions: the `fpa_last` cookie and the
- * `fpa.history.v1` / `fpa.saves.v1` localStorage keys. Ruffle's own keys are
- * never touched.
+ * The page's <title> as plain text (entities decoded), or null when the page
+ * has none. Used as the game's name in the history list.
+ * @param {unknown} html
+ * @returns {string|null}
  */
-export function cleanupLegacyStorage({ cookies, storage } = {}) {
+export function extractPageTitle(html) {
+  if (typeof html !== 'string' || !html) return null;
+  const m = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  if (!m) return null;
+  let text = m[1];
+  if (typeof DOMParser !== 'undefined') {
+    try { text = new DOMParser().parseFromString(m[1], 'text/html').documentElement.textContent; } catch { /* keep raw */ }
+  }
+  return cleanTitle(text) || null;
+}
+
+/** Host name without a leading "www.", or '' when the URL cannot be parsed. */
+export function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./i, ''); } catch { return ''; }
+}
+
+/**
+ * A readable name guessed from a URL: the last path segment turned into words
+ * ("/games/super-mario.html" gives "Super Mario"), else the host name.
+ * @param {string} url
+ * @returns {string}
+ */
+export function titleFromUrl(url) {
   try {
-    toJar(cookies).set(`${LEGACY_LAST_PAGE_COOKIE}=; path=/; max-age=0; SameSite=Lax`);
-  } catch { /* ignore */ }
-  try {
-    const s = storage === undefined ? globalThis.localStorage : storage;
-    if (s) {
-      s.removeItem('fpa.history.v1');
-      s.removeItem('fpa.saves.v1');
-      const stale = [];
-      for (let i = 0; i < s.length; i++) {
-        const k = s.key(i);
-        if (typeof k === 'string' && k.startsWith('fpa.net.v1:')) stale.push(k);
-      }
-      for (const k of stale) s.removeItem(k);
+    const u = new URL(url);
+    const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+    let word = seg;
+    try { word = decodeURIComponent(seg); } catch { /* keep raw */ }
+    word = word.replace(/\.(?:html?|php|aspx?|swf)$/i, '').replace(/[-_+.]+/g, ' ').trim();
+    if (word && !/^\d+$/.test(word) && !/^(?:index|default|home|play)$/i.test(word)) {
+      return cleanTitle(word.replace(/\b[a-z]/g, (c) => c.toUpperCase()));
     }
-  } catch { /* storage blocked */ }
+    return cleanTitle(hostOf(url) || url);
+  } catch {
+    return cleanTitle(url);
+  }
 }
 
 /** Short relative date: "just now", "5 min ago", "3 h ago", "2 d ago", else YYYY-MM-DD. */
@@ -1398,7 +1709,7 @@ export class HistoryStore {
     try {
       const all = parseCookies(this.jar.get());
       const n = Number(all[HISTORY_COUNT_COOKIE]);
-      if (!Number.isInteger(n) || n < 1 || n > this.maxChunks) return null;
+      if (!Number.isInteger(n) || n < 1) return null; // any chunk count is valid (task 27.1)
       let enc = '';
       for (let i = 0; i < n; i++) {
         const part = all[`${HISTORY_COOKIE_PREFIX}${i}`];
@@ -1408,7 +1719,12 @@ export class HistoryStore {
       const arr = JSON.parse(decodeURIComponent(enc));
       if (!Array.isArray(arr)) return [];
       return arr.filter((e) => e && typeof e.u === 'string' && e.u && Number.isFinite(e.n) && Number.isFinite(e.t))
-        .map((e) => (typeof e.s === 'string' && e.s ? { u: e.u, n: e.n, t: e.t, s: e.s } : { u: e.u, n: e.n, t: e.t }));
+        .map((e) => {
+          const out = { u: e.u, n: e.n, t: e.t };
+          if (typeof e.s === 'string' && e.s) out.s = e.s;
+          if (typeof e.l === 'string' && e.l) out.l = e.l;
+          return out;
+        });
     } catch {
       return [];
     }
@@ -1428,13 +1744,25 @@ export class HistoryStore {
     let list = entries.slice(0, this.max);
     this._mem = list;
     try {
-      let chunks;
-      for (;;) {
-        const enc = list.length ? encodeURIComponent(JSON.stringify(list)) : '';
-        chunks = [];
-        for (let i = 0; i < enc.length; i += this.chunkSize) chunks.push(enc.slice(i, i + this.chunkSize));
-        if (chunks.length <= this.maxChunks || list.length === 0) break;
-        list = list.slice(0, -1); // over budget: drop the oldest entry
+      const split = (l) => {
+        const enc = l.length ? encodeURIComponent(JSON.stringify(l)) : '';
+        const out = [];
+        for (let i = 0; i < enc.length; i += this.chunkSize) out.push(enc.slice(i, i + this.chunkSize));
+        return out;
+      };
+      let chunks = split(list);
+      // Over the preferred budget (maxChunks): shorten titles first. If still over,
+      // keep every entry and write extra chunks (Requirements 12.7-12.11).
+      if (chunks.length > this.maxChunks) {
+        for (const limit of [40, 20, 0]) {
+          list = list.map((e) => {
+            if (!e.l || e.l.length <= limit) return e;
+            const { l, ...rest } = e;
+            return limit ? { ...rest, l: l.slice(0, limit - 1).trimEnd() + '\u2026' } : rest;
+          });
+          chunks = split(list);
+          if (chunks.length <= this.maxChunks) break;
+        }
       }
       this._mem = list;
       const stale = Object.keys(parseCookies(this.jar.get()))
@@ -1460,6 +1788,7 @@ export class HistoryStore {
     return this._entries().map((e) => {
       const out = { url: e.u, itemCount: e.n, timestamp: e.t * 1000 };
       if (e.s) out.lastSwf = e.s;
+      if (e.l) out.title = e.l;
       return out;
     });
   }
@@ -1468,15 +1797,17 @@ export class HistoryStore {
     return this.list().find((e) => e.url === url) || null;
   }
 
-  /** Add or refresh an entry (moved to top). Keeps a previously saved lastSwf unless a new one is given. */
-  add({ url, itemCount, lastSwf }) {
+  /** Add or refresh an entry (moved to top). Keeps a previously saved lastSwf and title unless new ones are given. */
+  add({ url, itemCount, lastSwf, title }) {
     const entries = this._entries();
     const prev = entries.find((e) => e.u === url);
     const entry = { u: url, n: itemCount, t: Math.floor(this.clock() / 1000) };
     const swf = lastSwf || (prev && prev.s);
     if (swf) entry.s = swf;
+    const name = title ? cleanTitle(title) : prev && prev.l;
+    if (name) entry.l = name;
     this._write([entry, ...entries.filter((e) => e.u !== url)]);
-    return this.get(url) || { url, itemCount, timestamp: entry.t * 1000, ...(swf ? { lastSwf: swf } : {}) };
+    return this.get(url) || { url, itemCount, timestamp: entry.t * 1000, ...(swf ? { lastSwf: swf } : {}), ...(name ? { title: name } : {}) };
   }
 
   setLastSwf(url, swfUrl) {
@@ -1514,6 +1845,8 @@ export class HistoryStore {
 
 export const MAX_FRAMES_PER_PAGE = 5;
 export const MAX_FRAME_DEPTH = 5;
+export const MAX_SRCDOC_PER_PAGE = 5;
+export const MAX_SRCDOC_DEPTH = 3;
 export const FRAME_SCAN_BUDGET_MS = 20_000;
 export const FRAME_CONCURRENCY = 3;
 
@@ -1557,7 +1890,16 @@ export function findFrames(html, baseUrl) {
   const urls = [];
   const srcdocs = [];
   const seen = new Set();
-  const pageKey = stripHash(baseUrl || '');
+  const pageKey = stripHash(baseUrl || '').toLowerCase();
+  // Resolve a raw frame URL and record it once if it is a new, non-ad http(s) page.
+  const addFrameUrl = (raw) => {
+    const abs = resolveSwfUrl(raw, baseUrl);
+    if (!abs || !/^https?:/i.test(abs) || stripHash(abs).toLowerCase() === pageKey || isAdUrl(abs)) return;
+    const key = stripHash(abs).toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    urls.push(abs);
+  };
   const walk = (markup, depth) => {
     if (typeof markup !== 'string' || !markup || typeof DOMParser === 'undefined') return;
     let doc;
@@ -1568,16 +1910,7 @@ export function findFrames(html, baseUrl) {
     }
     for (const el of doc.querySelectorAll('iframe, frame')) {
       const raw = (el.getAttribute('src') || '').trim();
-      if (raw && !/^\s*(?:about|data|javascript|blob|vbscript):/i.test(raw)) {
-        const abs = resolveSwfUrl(raw, baseUrl);
-        if (abs && /^https?:/i.test(abs) && stripHash(abs) !== pageKey && !isAdUrl(abs)) {
-          const key = abs.toLowerCase();
-          if (!seen.has(key)) {
-            seen.add(key);
-            urls.push(abs);
-          }
-        }
-      }
+      if (raw && !/^\s*(?:about|data|javascript|blob|vbscript):/i.test(raw)) addFrameUrl(raw);
       const srcdoc = el.getAttribute('srcdoc');
       if (srcdoc && srcdoc.trim()) srcdocs.push(srcdoc);
     }
@@ -1590,16 +1923,7 @@ export function findFrames(html, baseUrl) {
         ...extractScriptFrameUrls(scriptText),
         ...extractIndirectFrameUrls(scriptText, frameIds),
       ];
-      for (const raw of rawUrls) {
-        const abs = resolveSwfUrl(raw, baseUrl);
-        if (abs && /^https?:/i.test(abs) && stripHash(abs) !== pageKey && !isAdUrl(abs)) {
-          const key = abs.toLowerCase();
-          if (!seen.has(key)) {
-            seen.add(key);
-            urls.push(abs);
-          }
-        }
-      }
+      for (const raw of rawUrls) addFrameUrl(raw);
     }
     if (depth < MAX_EMBED_DEPTH) {
       for (const el of doc.querySelectorAll('*')) {
@@ -1749,7 +2073,8 @@ export function findFrameUrls(html, baseUrl) {
  *
  * Limits: maxFrames per page, maxDepth levels, a total time budget and
  * limited fetch concurrency. Failed/blocked frames are skipped silently;
- * aborting `signal` rejects with an AbortError.
+ * aborting `signal` stops the scan and resolves with no Frame-derived Items
+ * (Requirements 10.5, 10.8).
  *
  * @param {object} p
  * @param {string} p.html     main page HTML
@@ -1767,6 +2092,7 @@ export async function scanFrames(p) {
   const {
     html, pageUrl, originalUrl, fetchHtml: fetchFn, detectItems, signal, onProgress,
     maxFrames = MAX_FRAMES_PER_PAGE, maxDepth = MAX_FRAME_DEPTH,
+    maxSrcdoc = MAX_SRCDOC_PER_PAGE, maxSrcdocDepth = MAX_SRCDOC_DEPTH,
     budgetMs = FRAME_SCAN_BUDGET_MS, concurrency = FRAME_CONCURRENCY,
   } = p;
   const find = p.findFrames || findFrames;
@@ -1776,6 +2102,7 @@ export async function scanFrames(p) {
   const throwIfAborted = () => {
     if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
   };
+  const abortedScanResult = () => ({ items: [], webglItems: [], usesRuffle: false, framesScanned: 0 });
 
   const results = []; // per frame, in discovery order: item arrays
   const queue = [];
@@ -1791,17 +2118,33 @@ export async function scanFrames(p) {
 
   const discover = (markup, base, depth) => {
     const found = safe(() => find(markup, base), { urls: [], srcdocs: [] });
-    // srcdoc documents are scanned directly, no fetch.
-    for (const doc of found.srcdocs || []) {
-      results.push(detect(doc, base, base));
-      glResults.push([]);
-      if (safe(() => ruffle(doc), false)) usesRuffle = true;
-    }
+    const urlList = [...(found.urls || [])];
+    // srcdoc documents are scanned directly, no fetch. Caps are per document
+    // (maxSrcdoc) and nesting depth (maxSrcdocDepth), separate from the Frame
+    // limits. Excess srcdocs are skipped silently. Frame URLs found inside a
+    // srcdoc count against the containing document's frame limit.
+    const scanSrcdocs = (list, srcDepth) => {
+      let count = 0;
+      for (const doc of list || []) {
+        if (count >= maxSrcdoc) break;
+        count++;
+        results.push(detect(doc, base, base));
+        glResults.push([]);
+        if (safe(() => ruffle(doc), false)) usesRuffle = true;
+        if (srcDepth < maxSrcdocDepth) {
+          const nested = safe(() => find(doc, base), { urls: [], srcdocs: [] });
+          urlList.push(...(nested.urls || []));
+          scanSrcdocs(nested.srcdocs, srcDepth + 1);
+        }
+      }
+    };
+    scanSrcdocs(found.srcdocs, 1);
     let n = 0;
-    for (const u of found.urls || []) {
+    for (const u of urlList) {
       if (n >= maxFrames) break;
       const key = stripHash(u).toLowerCase();
-      if (visited.has(key)) continue;
+      // Ads and already-scanned URLs never take a slot (Requirements 10.3, 10.9, 10.12).
+      if (visited.has(key) || isAdUrl(u)) continue;
       visited.add(key);
       n++;
       const slot = results.length;
@@ -1856,11 +2199,16 @@ export async function scanFrames(p) {
       };
       pump();
     });
+  } catch (err) {
+    // Requirements 10.5, 10.8: on abort, stop scanning and discard every
+    // Frame-derived Item so only page-level Items remain.
+    if (signal && signal.aborted) return abortedScanResult();
+    throw err;
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onOuterAbort);
   }
-  throwIfAborted();
+  if (signal && signal.aborted) return abortedScanResult();
 
   return { items: results.flat(), webglItems: glResults.flat(), usesRuffle, framesScanned };
 }

@@ -19,6 +19,7 @@ describe('isBlockedIp', () => {
     '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255',
     '::1', '::', 'fc00::1', 'fd12:3456::1', 'fe80::1', 'ff02::1',
     '::ffff:127.0.0.1', '::ffff:10.0.0.1', '::ffff:7f00:1', '64:ff9b::a00:1',
+    '192.88.99.1', '2001:0:4136:e378:8000:63bf:3fff:fdd2',
   ])('blocks %s', (ip) => expect(isBlockedIp(ip)).toBe(true));
 
   it.each(['93.184.216.34', '8.8.8.8', '172.32.0.1', '100.128.0.1', '2606:4700::1111', '::ffff:8.8.8.8'])(
@@ -89,14 +90,24 @@ describe('createSafeFetch', () => {
   });
 
   it('follows public redirects and stops after 5 hops', async () => {
+    // Exactly 5 redirects are followed; the 6th response is a redirect that is not followed.
     let n = 0;
     const f = createSafeFetch({
       resolver,
-      transport: async (url) => (n++ < 3 ? redirect('http://other.test/next') : new Response('done')),
+      transport: async () => (n++ < 5 ? redirect('http://other.test/next') : new Response('done')),
     });
     expect(await (await f('http://public.test/')).text()).toBe('done');
-    const loop = createSafeFetch({ resolver, transport: async () => redirect('http://other.test/') });
-    await expect(loop('http://public.test/')).rejects.toThrow(/too many redirects/);
+    expect(n).toBe(6);
+
+    let m = 0;
+    const loop = createSafeFetch({
+      resolver,
+      transport: async () => { m++; return redirect('http://other.test/'); },
+    });
+    const err = await loop('http://public.test/').catch((e) => e);
+    expect(err.message).toMatch(/too many redirects/);
+    expect(err).not.toBeInstanceOf(BlockedError);
+    expect(m).toBe(6);
   });
 });
 

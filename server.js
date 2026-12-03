@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
-import { Readable } from 'node:stream';
+import { Readable, Transform, pipeline } from 'node:stream';
 import { createSafeFetch, BlockedError } from './ssrf.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -9,6 +9,8 @@ const __dirname = dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+// Default SWF size cap (Req 6.5). Tests can override via app.locals.maxSwfBytes.
+const MAX_SWF_BYTES = 50 * 1024 * 1024;
 
 // SSRF guard. Blocking is the default. Tests / local dev against a loopback
 // upstream can set app.locals.allowPrivateHosts = true or ALLOW_PRIVATE_HOSTS=1,
@@ -37,8 +39,6 @@ app.post('/proxy/html', async (req, res) => {
 
   try {
     const upstream = await proxyFetch(url, { signal: controller.signal });
-    clearTimeout(timeoutId);
-
     if (!upstream.ok) {
       return res.status(200).json({
         error: 'http_error',
@@ -73,14 +73,16 @@ app.post('/proxy/html', async (req, res) => {
     } catch { /* no usable final URL */ }
     return res.status(200).json(body);
   } catch (err) {
-    clearTimeout(timeoutId);
     if (err instanceof BlockedError) {
       return res.status(200).json({ error: 'blocked', url });
     }
     if (err.name === 'AbortError') {
       return res.status(200).json({ error: 'timeout', url });
     }
-    return res.status(200).json({ error: 'fetch_failed', url });
+    return res.status(502).json({ error: 'fetch_failed', url });
+  } finally {
+    // Runs after the body has been read, so the 15 s limit covers the whole download.
+    clearTimeout(timeoutId);
   }
 });
 
@@ -97,27 +99,53 @@ app.get('/proxy/swf', async (req, res) => {
 
   try {
     const upstream = await proxyFetch(url, { signal: controller.signal });
-    clearTimeout(timeoutId);
-
     if (!upstream.ok) {
+      clearTimeout(timeoutId);
+      controller.abort();
       return res.status(upstream.status).json({ error: 'http_error' });
     }
-
-    // CORS header required by Requirement 6.2
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    // Preserve Flash content type per Requirement 6.3
-    res.setHeader('Content-Type', 'application/x-shockwave-flash');
-
-    // Forward Content-Length if present so the browser can track progress
-    const contentLength = upstream.headers.get('content-length');
-    if (contentLength) {
-      res.setHeader('Content-Length', contentLength);
+    if (!upstream.body) {
+      clearTimeout(timeoutId);
+      return res.status(502).json({ error: 'fetch_failed' });
     }
+    const maxBytes = app.locals.maxSwfBytes ?? MAX_SWF_BYTES;
 
-    // Pipe the web ReadableStream to the Express response via Node Readable
-    Readable.from(upstream.body).pipe(res);
+    // A client disconnect (or normal completion) cancels the upstream request
+    // and releases the 30 s timer, including while the body is still buffering.
+    res.on('close', () => {
+      clearTimeout(timeoutId);
+      controller.abort();
+    });
+
+    // Buffer the whole body, counting actual downloaded bytes. Nothing is sent
+    // to the client until the body is complete and within the limit.
+    const reader = upstream.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        controller.abort(); // stop the upstream download
+        reader.cancel().catch(() => {});
+        clearTimeout(timeoutId);
+        return res.status(413).json({ error: 'too_large' });
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+    clearTimeout(timeoutId);
+    if (res.destroyed) return;
+
+    const body = Buffer.concat(chunks, total);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'application/x-shockwave-flash');
+    res.setHeader('Content-Length', String(body.length));
+    return res.status(200).end(body);
   } catch (err) {
     clearTimeout(timeoutId);
+    if (res.destroyed) return;
+    if (res.headersSent) return res.destroy();
     if (err instanceof BlockedError) {
       return res.status(403).json({ error: 'blocked' });
     }

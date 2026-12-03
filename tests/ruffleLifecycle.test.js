@@ -4,7 +4,9 @@
  * Validates: Requirements 5.2, 5.6
  */
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
-import { FlashAnalyzer, RUFFLE_CDN_URL, _resetRuffleState } from '../analyzer.js';
+import {
+  FlashAnalyzer, RUFFLE_CDN_URL, RUFFLE_INTEGRITY, RUFFLE_UNAVAILABLE_MESSAGE, _resetRuffleState,
+} from '../analyzer.js';
 
 const ruffleScripts = () =>
   Array.from(document.querySelectorAll('script')).filter((s) => s.src.includes('ruffle'));
@@ -58,6 +60,32 @@ describe('Ruffle lifecycle', () => {
     const scripts = ruffleScripts();
     expect(scripts).toHaveLength(1);
     expect(scripts[0].src).toBe(RUFFLE_CDN_URL);
+  });
+
+  it('pins the version and sets integrity and crossorigin on the script tag', async () => {
+    const analyzer = makeAnalyzer();
+    await select(analyzer, 0);
+    const script = ruffleScripts()[0];
+    expect(script.src).toMatch(/@ruffle-rs\/ruffle@\d+\.\d+\.\d+\//);
+    expect(script.src).toBe(RUFFLE_CDN_URL);
+    // jsdom does not reflect `integrity` to an attribute, so read the property.
+    expect(script.integrity).toBe(RUFFLE_INTEGRITY);
+    expect(script.integrity).toMatch(/^sha384-/);
+    expect(script.getAttribute('crossorigin')).toBe('anonymous');
+  });
+
+  it('reports a load error through _renderStatus, replacing the current message', async () => {
+    const analyzer = makeAnalyzer();
+    analyzer._renderStatus('Earlier message');
+    const spy = jest.spyOn(analyzer, '_renderStatus');
+    analyzer.selectItem(0);
+    ruffleScripts()[0].dispatchEvent(new Event('error'));
+    await flush();
+    expect(spy).toHaveBeenCalledWith(RUFFLE_UNAVAILABLE_MESSAGE);
+    const bar = document.getElementById('status-bar');
+    expect(bar.textContent).toBe(RUFFLE_UNAVAILABLE_MESSAGE);
+    expect(bar.hidden).toBe(false);
+    expect(ruffleScripts()).toHaveLength(0);
   });
 
   it('puts exactly one player element in #player-panel after selection', async () => {
