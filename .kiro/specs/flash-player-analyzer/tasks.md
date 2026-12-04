@@ -2,7 +2,7 @@
 
 ## Overview
 
-Implement the Flash Player Analyzer. The work is split into five sequential layers: project scaffolding, the Express proxy server, the client-side analyzer logic, UI integration, and Ruffle playback wiring. Tasks 12 to 17 record features added afterwards. Tasks 18 to 28 implement the planned changes of design section 2.12 ("Planned changes vs. current code") that bring the code in line with the current requirements. All code is plain JavaScript (ES modules on both client and server, Node.js 18+ and Express 5, no build step). The CHIP-8 emulator this started from has been removed from the repository.
+Implement the Flash Player Analyzer. The work is split into five sequential layers: project scaffolding, the Express proxy server, the client-side analyzer logic, UI integration, and Ruffle playback wiring. Tasks 12 to 17 record features added afterwards. Tasks 18 to 28 implement the planned changes of design section 2.12 ("Planned changes vs. current code") that bring the code in line with the current requirements. Tasks 29 and 30 add the Unscannable Frame fallback (Requirement 16). All code is plain JavaScript (ES modules on both client and server, Node.js 18+ and Express 5, no build step). The CHIP-8 emulator this started from has been removed from the repository.
 
 ## Tasks
 
@@ -495,15 +495,67 @@ Implement the Flash Player Analyzer. The work is split into five sequential laye
 - [x] 28. Final checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
+- [x] 29. Unscannable Frame fallback (`analyzer.js`)
+  - [x] 29.1 Add `code` and `status` to `fetchHtml` failure results
+    - In `fetchHtml`, return `{ ok: false, message, code, status }` for every failure. `code` is the payload Error_Code when it is one of the six known codes, otherwise `fetch_failed` (non-JSON body, network failure, unknown code). `status` is the `http_error` payload status (missing becomes `0`), and `0` for other codes
+    - Leave every `message` text unchanged. `AbortError` is still re-thrown
+    - Extend `tests/fetchHtml.test.js` with one case per Error_Code, a non-JSON body, a network failure, and `http_error` with status 0, and assert the messages are unchanged. Re-run `tests/fetchHtml.property13.test.js` unchanged
+    - _Requirements: 16.1, 2.5, 2.9, 2.10, 2.11_
+
+  - [x] 29.2 Return Fallback_Items from `scanFrames` and merge them in `analyze()`
+    - Export `FALLBACK_HTTP_STATUSES` (401, 403, 429, 503) and a pure `isFallbackFailure(code, status)`
+    - In the frame job of `scanFrames`, record `{ url: job.url, slot: job.slot }` when `fetchFn` returns `ok: false` and `isFallbackFailure` is true. Record nothing for `blocked`, `missing_url`, other `http_error` statuses, a loaded Frame with no Items, an `AbortError` from the 20 s budget, or an outer abort. Return `fallbackItems` next to `items` and `webglItems`, and `fallbackItems: []` from `abortedScanResult()`
+    - Add `buildFallbackItems` (shape `{ absoluteUrl, proxyUrl: '', kind: 'webgl', engine: 'frame', label: 'Embedded page (could not be scanned)' }`, deduplicated with the `stripHash` and lower-case key)
+    - In `analyze()`, append Fallback_Items after all Flash and WebGL Items, skipping any URL that matches an existing Item or an earlier Fallback_Item. Keep the 5-frame, depth 5, and 20 s limits, and do not let a failed Frame run `discover` or take another slot. Confirm the found-count, WebGL count, and `(including <k> from embedded frames)` count include Fallback_Items, and that Fallback_Items alone give the found-count message
+    - _Requirements: 16.2–16.9, 16.12–16.18, 10.3, 10.6, 10.8, 10.9, 10.12–10.15, 7.2, 7.5, 7.10, 7.11_
+
+  - [x] 29.3 Render the `Frame` badge and label for engine `frame`
+    - Add `frame: 'Frame'` to `WEBGL_BADGES` and `frame: 'Embedded page (could not be scanned)'` to `WEBGL_LABELS`, so `webglBadge('frame')` returns `Frame` and the Flash_List line reads `[Frame] <url>` with the label
+    - Check that `_playWebgl` plays an Item with `engine: 'frame'` with the existing sandbox rules (http(s) only, no `allow-top-navigation`, `allow-same-origin` only for other origins) and make no change to those rules
+    - _Requirements: 16.10, 16.11, 11.2, 11.3, 11.6, 11.8, 11.11_
+
+  - [x] 29.4 Write example tests for the fallback in `tests/frameFallback.test.js`
+    - Allowed failures (401, 403, 429, 503, `timeout`, `fetch_failed`, `too_large`) give one Fallback_Item each. Not allowed: `blocked`, 404, 410, 500, status 0, an ad Frame URL (fetch never called), a loaded Frame with no Items, a scan aborted mid-scan (all Frame-derived Items discarded), and a Frame cancelled by a tiny `budgetMs`
+    - Item shape and URL as requested (no `finalUrl`). Dedup among Fallback_Items (case and fragment) and against Flash and WebGL Items. Ordering after all Flash and WebGL Items. Five failing Frames use five slots and no sixth is fetched
+    - Happy Wheels chain: page with Frame `/happy-wheels.embed` (loads OK and holds a Frame `https://games-online.io/game/HappyWheels/`), inner fetch returns `{ ok: false, code: 'http_error', status: 403 }`, result is exactly one Fallback_Item for the inner URL, and the Status_Bar shows the found-count message with `(0 Flash, 1 WebGL)` and `(including 1 from embedded frames)`
+    - Selection: a Fallback_Item with a Flash_Item selects the Flash_Item; a Fallback_Item alone is selected automatically. Rendering: Flash_List text `[Frame] <url>`, and the iframe sandbox for a Fallback_Item has no `allow-top-navigation`
+    - _Requirements: 16.2–16.18, 7.2, 7.5, 7.10, 11.2, 11.11_
+
+  - [x] 29.5 Write property test for the fallback — Property 23
+    - **Property 23: Unscannable Frame fallback**
+    - **Validates: Requirements 16.2, 16.3, 16.7, 16.8, 16.13, 16.14, 16.15, 16.16**
+    - New file `tests/frameFallback.property23.test.js` with fast-check: generate a set of Frames (including duplicates that differ in case or fragment, and URLs equal to other Items), a failure per Frame (`http_error` with status 0 to 599, `timeout`, `fetch_failed`, `too_large`, `blocked`, `missing_url`), and an abort flag. Assert a Fallback_Item exists for a Frame if and only if the scan was not aborted and the failure is allowed, that Fallback_Items have no duplicate URL and repeat no other Item, that they come after all Flash and WebGL Items, and that no more than 5 Frames per document are fetched. Minimum 100 iterations; tag `Feature: flash-player-analyzer, Property 23: Unscannable Frame fallback`
+    - _Requirements: 16.2, 16.3, 16.7, 16.8, 16.13–16.16_
+
+- [x] 30. Final checkpoint - Ensure all tests pass
+  - Run the full suite (`npm test`) and make sure all tests pass, ask the user if questions arise.
+
+- [x] 31. Reload the Loaded_Item on automatic selection (`analyzer.js`)
+  - [x] 31.1 Implement the forced reload in `analyzer.js`
+    - Add a `force` option to `playItem(item, { force })`: when `force` is true, skip the `isSameItem(this._loadedItem, item)` early return and destroy the current Ruffle player or iframe before loading the Item again, for Flash and for WebGL and Fallback Items. Keep the no-op for the user selecting the Loaded_Item (click, Enter, Space)
+    - Pass `force: true` only from `analyze()`'s auto-select at the end of a successful analysis (4.4, 4.8, 11.4, 12.12), through `selectItem(index, { force: true })` or a dedicated path. Keep the `onSelect` contract and Remembered_URL recording working
+    - A failed, aborted, or Replaced_Analysis never reaches the auto-select and leaves the Player_Panel untouched. The `playId` guard still ignores results from older selections
+    - _Requirements: 5.9, 5.10, 5.11, 4.4, 4.8, 11.4, 12.12, 16.10_
+  - [x] 31.2 Update and add example tests for the reload behavior
+    - Search `tests/` for Loaded_Item, `playItem.property19`, and autoSelect (for example `tests/autoSelectRuffleFirst.test.js`) and update the tests that assert the old 5.11 behavior (auto-select of the Loaded_Item is a no-op)
+    - Add example tests: re-analyzing the same URL with a Flash Item replaces the Ruffle player; re-analyzing the same URL with a WebGL or Fallback_Item (for example the Happy Wheels sandboxed iframe Fallback_Item) removes the old iframe and creates a new one; a Remembered_URL resume that picks the Loaded_Item reloads it; a click or keyboard selection of the Loaded_Item keeps the same instance; a failed, aborted, or Replaced_Analysis leaves the player or iframe in place
+    - _Requirements: 5.9, 5.10, 5.11, 12.12, 16.10_
+  - [x] 31.3 Update the property test for Property 19
+    - **Property 19: User re-selection keeps the player, auto-select reloads it**
+    - **Validates: Requirements 5.6, 5.9, 5.10, 5.11**
+    - Update `tests/playItem.property19.test.js`: user selection of an Item with the same kind and a URL equal case-insensitively keeps the same instance; a different Item replaces it; after a successful analysis whose auto-selected Item equals the Loaded_Item (Flash, WebGL, or Fallback), exactly one new instance exists and the old one is removed. Minimum 100 iterations; tag `Feature: flash-player-analyzer, Property 19: User re-selection keeps the player, auto-select reloads it`
+    - _Requirements: 5.6, 5.9, 5.10, 5.11_
+- [x] 32. Final checkpoint - Ensure all tests pass
+  - Run the full suite (`npm test`) and make sure all tests pass, ask the user if questions arise.
 ## Notes
 
 - All tests in this plan are required. No task is marked optional with `*`; if one is later marked optional, the `*` goes after the checkbox of a sub-task only
 - Each task references specific requirements for traceability
 - Checkpoints ensure incremental validation at each layer
-- Property tests validate universal correctness properties (fast-check, min 100 iterations each). Tasks 18 to 27 use the property numbers of design.md (11 and 13 to 22)
+- Property tests validate universal correctness properties (fast-check, min 100 iterations each). Tasks 18 to 27 use the property numbers of design.md (11 and 13 to 22), and task 29 uses Property 23, and task 31 amends Property 19
 - Unit tests validate specific examples, boundaries, and error conditions
 - The CHIP-8 emulator files (`cpu.js`, `memory.js`, `renderer.js`, `input.js`, `main.js`) were deleted. Task 7.1's "do not modify existing emulator HTML" no longer applies.
-- Tasks 1 to 17 were done when the suite last passed (37 suites, 314 tests). Tasks 18 to 28 are not started. Tests that assert the old behavior (HTTP 200 `fetch_failed`, Content-Length-based 413, the 2-chunk cap and entry dropping, hiding the Status_Bar after success, hiding the fullscreen button by API support, dropping non-GAME AwayFL entries, `cleanupLegacyStorage`) will fail until the matching task updates them
+- Tasks 1 to 17 were done when the suite last passed (37 suites, 314 tests). Tasks 18 to 28 are not started, and tasks 29 and 30 (Requirement 16) are added after them. Tests that assert the old behavior (HTTP 200 `fetch_failed`, Content-Length-based 413, the 2-chunk cap and entry dropping, hiding the Status_Bar after success, hiding the fullscreen button by API support, dropping non-GAME AwayFL entries, `cleanupLegacyStorage`) will fail until the matching task updates them
 - Design Properties 8 and 9 (proxy mirrors upstream error status) have no dedicated test file in this plan because the behavior is already implemented and no planned change touches it
 
 ## Task Dependency Graph
@@ -537,7 +589,15 @@ Implement the Flash Player Analyzer. The work is split into five sequential laye
     { "id": 23, "tasks": ["26.2", "27.1"] },
     { "id": 24, "tasks": ["27.2"] },
     { "id": 25, "tasks": ["27.3"] },
-    { "id": 26, "tasks": ["28"] }
+    { "id": 26, "tasks": ["28"] },
+    { "id": 27, "tasks": ["29.1"] },
+    { "id": 28, "tasks": ["29.2"] },
+    { "id": 29, "tasks": ["29.3"] },
+    { "id": 30, "tasks": ["29.4", "29.5"] },
+    { "id": 31, "tasks": ["30"] },
+    { "id": 32, "tasks": ["31.1"] },
+    { "id": 33, "tasks": ["31.2", "31.3"] },
+    { "id": 34, "tasks": ["32"] }
   ]
 }
 ```

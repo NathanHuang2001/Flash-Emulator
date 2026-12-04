@@ -21,7 +21,7 @@ This document describes the **target behavior** from `requirements.md`. Where th
 | URL deduplication | Case-insensitive full-URL comparison | Matches requirement 3.4 without needing a heavy URL library |
 | Ruffle loading | CDN `<script>` tag injected on first use | No local bundling required; loads once per page session |
 | SWF delivery | **Planned change (6.6-6.8, 14.5, 14.10):** proxy buffers the upstream body up to 50 MB before sending any headers, then sends it with CORS headers and a `Content-Length` taken from the buffered size. Current code streams with a `byteLimit` transform. | A 413 can only be sent before headers, and only from real byte counts, so an oversized body never produces a truncated 200 |
-| Player lifecycle | Destroy and recreate the Ruffle player when a **different** Item is selected (5.6). Re-selecting the Loaded_Item is a no-op (5.9-5.11). **Planned change** for the no-op. | Clean state per Item, with no interruption when the user clicks the Item that is already playing |
+| Player lifecycle | Destroy and recreate the Ruffle player when a **different** Item is selected (5.6). A user re-selecting the Loaded_Item is a no-op (5.9, 5.10). An automatic selection at the end of a successful analysis reloads the Loaded_Item (5.11). **Planned change** for both. | Clean state per Item, with no interruption when the user clicks the Item that is already playing |
 | Status_Bar | One message at a time; a new message replaces the old one and cancels its timer (7.12). Only `Analysis aborted.` (5 s) and the audio-blocked message (10 s) disappear on their own (7.13, 5.20). **Planned change.** | Predictable feedback; the found-count message stays visible and pinned (7.2, 7.4) |
 | Module system | ES modules for client and server (`"type": "module"`), no build step | Same file is imported by the browser and by Jest |
 | SSRF defence | `ssrf.js` safe fetch: validate each redirect hop, pin the validated IP to the connection | Stops private-network access and DNS rebinding |
@@ -136,7 +136,7 @@ class FlashAnalyzer {
   constructor(options)   // injectable: elements, fetchHtml, detectFlash(Items), scanFrames, findFrames,
                          // pageUsesRuffle, detectWebGL, history
   async analyze(url)     // validate -> fetch -> detect -> scan frames -> WebGL -> render -> auto-select
-  async playItem(item)   // Ruffle player, or sandboxed iframe for WebGL items; no-op for the Loaded_Item (5.9-5.11)
+  async playItem(item)   // Ruffle player, or sandboxed iframe for WebGL items; no-op for the Loaded_Item on user selection (5.9, 5.10); `{ force: true }` reloads it (5.11)
   selectItem(index)      // records the Remembered_URL (4.7), then plays
   abort()                // cancel analysis, return to idle, show "Analysis aborted." for 5 s (7.13)
   _renderStatus(message, { control? })  // single Status_Bar writer; no `hide` option (7.12, 7.14)
@@ -148,7 +148,7 @@ class FlashAnalyzer {
 | Validation | `validateUrl(url)` | Returns `{ valid, reason }`. Checks non-empty, protocol prefix, length ≤ 2048. |
 | URL helpers | `resolveSwfUrl(raw, base)`, `deduplicateUrls(urls)` | `resolveSwfUrl` returns an absolute URL or `null`. `deduplicateUrls` keeps order and first casing, comparing case-insensitively. |
 | Flash detection | `detectFlash`, `detectFlashItems`, `extractSwfUrlsFromScript`, `extractAwayflSwfs`, `pageUsesRuffle`, `MAX_SCRIPT_LENGTH` | `detectFlash` returns `string[]`. `detectFlashItems` returns `{ url, flashvars?, base? }[]`. |
-| Fetch | `fetchHtml(url, options)` | Calls `POST /proxy/html`. Returns `{ ok: true, html, finalUrl? }` or `{ ok: false, message }`. Response handling is specified below. |
+| Fetch | `fetchHtml(url, options)` | Calls `POST /proxy/html`. Returns `{ ok: true, html, finalUrl? }` or `{ ok: false, message, code, status }` (`code` and `status` per 16.1). Response handling is specified below. |
 | Fullscreen | `isFullscreenSupported`, `isFullscreenActive` | Standard and `webkit` APIs. See 2.11 for the target use. |
 | Ruffle | `loadRuffle`, `RUFFLE_CDN_URL`, `RUFFLE_INTEGRITY`, `RUFFLE_UNAVAILABLE_MESSAGE`, `_resetRuffleState` | Lazy, cached script injection. |
 | Global errors | `handleGlobalError`, `installGlobalErrorHandler` | Resets the analyzer to idle and shows the failure message. |
@@ -164,6 +164,7 @@ class FlashAnalyzer {
 3. `http_error` with a missing or `0` status (status 0, a network-level failure with a JSON body) maps to `Failed to fetch <url>`, never `HTTP 0 from <url>` (2.11).
 4. Body is not JSON (non-2xx with an HTML body, empty body, network failure): `Failed to fetch <url>` (2.10).
 5. `AbortError` is re-thrown so the analyzer can handle the abort.
+6. **Planned change (16.1):** every failure result also carries `code` and `status`. `code` is the payload's Error_Code when it is one of the six known codes, otherwise `fetch_failed` (non-JSON body, network failure, unknown code). `status` is the payload's `status` for `http_error` (a missing value becomes `0`), and `0` for every other code. The `message` text of rules 2 to 4 is unchanged, so Property 13 still holds.
 
 The `<url>` in a message is `data.url` when the payload has one, otherwise the submitted URL. **Planned change:** the current code already reads the body of any status, but its `http_error` case prints `HTTP ${data.status}` without the `>= 100` guard (2.11).
 | WebGL | `detectWebGL`, `webglBadge` | Engine detection from concrete signals. |
@@ -206,7 +207,8 @@ A module-level flag (`ruffleReady`, initially `false`) tracks whether the script
 Player lifecycle per selection (a **different** Item than the Loaded_Item):
 
 ```javascript
-// Same Item as the Loaded_Item? Return without touching the player (5.9-5.11).
+// Same Item as the Loaded_Item and not forced? Return without touching the player (5.9, 5.10).
+// analyze()'s auto-select passes { force: true }, which skips this check and does a fresh load (5.11).
 if (isSameItem(loadedItem, item)) return;
 
 // Destroy previous player
@@ -228,11 +230,11 @@ await player.load(item.flashvars
 
 `player.load()` is a Promise; rejection → Status Bar error `Failed to load SWF: <swfUrl>` (5.4). The same message is shown when the SWF proxy answers with an error or a timeout, because Ruffle cannot tell them apart (6.9). `flashvars` go to Ruffle as `parameters` (9.5) and `base` as the `base` config (9.15). Each selection gets a `playId`, and a result from an older selection is ignored.
 
-**Loaded_Item.** `isSameItem(a, b)` is true when both have the same `kind` (Flash or WebGL) and the same URL compared case-insensitively. The analyzer stores the Loaded_Item when a load starts. If the user selects the Loaded_Item again, and also when automatic selection picks it (4.4, 4.8, 11.4), `playItem` returns without destroying, recreating, or reloading the player (5.9-5.11). **Planned change:** the current `playItem` rebuilds the player on every call.
+**Loaded_Item.** `isSameItem(a, b)` is true when both have the same `kind` (Flash or WebGL) and the same URL compared case-insensitively. The analyzer stores the Loaded_Item when a load starts. If the user selects the Loaded_Item again, `playItem` returns without destroying, recreating, or reloading the player (5.9, 5.10). When the automatic selection at the end of a successful analysis (4.4, 4.8, 11.4, 12.12) picks the Loaded_Item, `analyze()` calls `playItem(item, { force: true })` (through `selectItem(index, { force: true })`), which destroys the current Ruffle player or iframe and loads the Item again, for Flash, WebGL, and Fallback Items (5.11). Only `analyze()`'s auto-select passes `force`; click and keyboard selection never do. A failed, aborted, or Replaced_Analysis never reaches the auto-select, so the Player_Panel is untouched. **Planned change:** the same-Item no-op and the forced reload.
 
 ### 2.5 WebGL Playback
 
-Items with `kind: 'webgl'` are played by `_playWebgl`, which replaces the player with a sandboxed `<iframe>` pointing at the page that contains the game. The `src` is set through the DOM property, never `innerHTML`, and only `http`/`https` is allowed. The sandbox is `allow-scripts allow-pointer-lock allow-fullscreen allow-popups allow-forms`, plus `allow-same-origin` only when the game is on a different origin than this app. It never includes `allow-top-navigation` (11.11), and omits `allow-same-origin` when the game has the same origin as the analyzer page (11.8). For a different origin the requirements leave `allow-same-origin` open (11.9); the current code adds it. The WebGL iframe is removed before Ruffle loads when a Flash_Item is selected afterwards (11.7). A WebGL_Item found in a Frame uses the Frame URL, with at most one such item per Frame URL (11.5); selecting the same WebGL page again is a no-op by the Loaded_Item rule (5.9).
+Items with `kind: 'webgl'` are played by `_playWebgl`, which replaces the player with a sandboxed `<iframe>` pointing at the page that contains the game. The `src` is set through the DOM property, never `innerHTML`, and only `http`/`https` is allowed. The sandbox is `allow-scripts allow-pointer-lock allow-fullscreen allow-popups allow-forms`, plus `allow-same-origin` only when the game is on a different origin than this app. It never includes `allow-top-navigation` (11.11), and omits `allow-same-origin` when the game has the same origin as the analyzer page (11.8). For a different origin the requirements leave `allow-same-origin` open (11.9); the current code adds it. The WebGL iframe is removed before Ruffle loads when a Flash_Item is selected afterwards (11.7). A WebGL_Item found in a Frame uses the Frame URL, with at most one such item per Frame URL (11.5); a user selecting the same WebGL page again is a no-op by the Loaded_Item rule (5.9), while re-analyzing the same URL reloads the iframe (5.11).
 
 ### 2.6 History
 
@@ -255,7 +257,7 @@ Items with `kind: 'webgl'` are played by `_playWebgl`, which replaces the player
 
 ### 2.7 Frame Scanning
 
-After the page itself is scanned, `scanFrames` fetches frame URLs from `findFrameUrls` through `fetchHtml`, running `detectItems` and `detectWebGL` on each. Results are merged with `mergeFlashItems` (case-insensitive, first position kept, 10.4), and the scan stops on abort (10.5). A frame that fails, is blocked, or runs out of budget is skipped silently (10.6). The `finalUrl` of a redirected frame is the base for URLs found in it (10.7).
+After the page itself is scanned, `scanFrames` fetches frame URLs from `findFrameUrls` through `fetchHtml`, running `detectItems` and `detectWebGL` on each. Results are merged with `mergeFlashItems` (case-insensitive, first position kept, 10.4), and the scan stops on abort (10.5). A frame that fails, is blocked, or runs out of budget is skipped without an error message (10.6); some failures also add a Fallback_Item (see "Unscannable Frame fallback" below, 16.2). The `finalUrl` of a redirected frame is the base for URLs found in it (10.7).
 
 | Limit | Constant | Value | Counting rule |
 |---|---|---|---|
@@ -271,6 +273,18 @@ After the page itself is scanned, `scanFrames` fetches frame URLs from `findFram
 **`srcdoc`.** A `srcdoc` document is scanned directly from its attribute text without a fetch (10.2), and its own `srcdoc` children are scanned recursively up to `MAX_SRCDOC_DEPTH`. A `srcdoc` beyond either `srcdoc` limit is skipped silently (10.16). A fetched child frame found inside a `srcdoc` still counts against the frame limits of the `srcdoc` document's containing document. This is a judgement call, see the end of this document.
 
 **Abort.** When the analysis is aborted mid-scan, every frame-derived Item is discarded and only page-level Items are returned (10.8).
+
+**Unscannable Frame fallback (Requirement 16).** Today the `catch`/`!r.ok` branch of the frame job in `scanFrames` drops the Frame. Target: when `fetchFn` returns `{ ok: false, code, status }` and `isFallbackFailure(code, status)` is true, the job records `{ url: job.url, slot: job.slot }` in a `fallbackFrames` list and the scan returns it as `fallbackItems` (in Frame slot order) next to `items` and `webglItems`.
+
+- `isFallbackFailure(code, status)` is a pure exported function. It returns true for `timeout`, `fetch_failed`, `too_large`, and for `http_error` with `status` in {401, 403, 429, 503}. It returns false for `blocked`, `missing_url`, every other `http_error` status (including 0), and unknown codes. The allowed set is the exported constant `FALLBACK_HTTP_STATUSES`.
+- The job decides by the result of `fetchFn`, not by the abort state alone. A fetch that ends because the scan budget aborted the inner signal, or because the outer signal aborted, rejects with `AbortError` and records nothing (16.6). When the outer signal is aborted, `scanFrames` returns `abortedScanResult()` with `fallbackItems: []` (16.7, 10.8).
+- A loaded Frame that holds no Items records nothing (16.4). Ad URLs are filtered before any fetch, so they never reach the job (16.5). A failed Frame never calls `discover`, so it adds no child Frames. It used one slot already, and the slot rule is unchanged (16.16).
+- The Fallback_Item URL is `job.url`, the URL as requested, because a failed fetch returns no `finalUrl` (16.9). It is built by a helper `buildFallbackItems(frames)` as `{ absoluteUrl, proxyUrl: '', kind: 'webgl', engine: 'frame', label: 'Embedded page (could not be scanned)' }` and is deduplicated among itself.
+- **Merge and order (16.13-16.15).** In `analyze()`, after the page-level and Frame-level Flash and WebGL Items are merged, each Fallback_Item is appended in order, skipping any whose URL (case-insensitive, fragment removed, the same `stripHash` normalization as Frame dedup) matches an Item already in the list or an earlier Fallback_Item. Fallback_Items are therefore last in the Flash_List.
+- **Rendering and playback (16.10, 16.11).** `WEBGL_BADGES` gets `frame: 'Frame'` and `WEBGL_LABELS` gets `frame: 'Embedded page (could not be scanned)'`. `_playWebgl` is unchanged: a Fallback_Item has `kind: 'webgl'`, so it already gets the sandboxed iframe, the http(s)-only check, no `allow-top-navigation`, and `allow-same-origin` only for other origins (2.5).
+- **Selection and status (16.12, 16.17, 16.18).** Because `kind` is `webgl`, the auto-select precedence of 2.10 and the WebGL count of 7.5 apply with no change. The count of Items from Frames (7.10) includes Fallback_Items. A page whose only Items are Fallback_Items reports the found-count message, not `No Flash content found`.
+- **Why a fallback and not an error.** A browser sends cookies, a real TLS fingerprint, and JavaScript, so it can pass bot protection (for example a Cloudflare challenge that answers the Proxy with 403). The Frame is sandboxed like any WebGL page, and the analyzed site's own `X-Frame-Options` or `frame-ancestors` still applies, so a refused embed shows an empty frame, which is the same outcome as any other WebGL_Item. Only `blocked` is excluded outright, so the SSRF_Guard is never bypassed: the Proxy still fails the request, and the browser, not the Server, loads the URL. The URL reaches the browser only as an iframe `src` after the user selects it, and only for `http(s)` (11.6).
+- **Example (Happy Wheels).** `https://flash-games.io/happy-wheels` has a Frame `/happy-wheels.embed`, which loads and holds a Frame `https://games-online.io/game/HappyWheels/`. The Proxy gets HTTP 403 for the inner URL (`{ error: 'http_error', status: 403 }`). The result is one Fallback_Item for `https://games-online.io/game/HappyWheels/` and the Status_Bar shows `Found 1 Flash item on ... (0 Flash, 1 WebGL) (including 1 from embedded frames)`.
 
 **Planned change vs. current code:** the code has `MAX_FRAMES_PER_PAGE`, `MAX_FRAME_DEPTH`, `FRAME_SCAN_BUDGET_MS`, and `FRAME_CONCURRENCY` only. `MAX_SRCDOC_PER_PAGE`, `MAX_SRCDOC_DEPTH`, nested `srcdoc` scanning, and the rule that filtered/duplicate URLs do not use slots need to be implemented or verified. The abort behavior in 10.8 must also be checked.
 
@@ -318,7 +332,7 @@ A list of several Flash_Items and no Remembered_URL match is therefore left unse
 
 **Order and presentation.** Flash_Items in discovery order (page, then Frames), followed by WebGL_Items (4.2); each shows its absolute URL (4.1), WebGL items with an engine badge (11.2). A new analysis replaces the list (4.5). When no Item is found, the list shows a no-content message and the summary is hidden (4.6). When Items are found, the list is collapsed under `Found Flash content (<n> item[s])` until the user opens it (4.11), and the Status_Bar found-count message stays displayed with it (4.12, 7.2).
 
-**Selection (4.7, 4.9, 5.9-5.11).** Clicking an Item, or Enter/Space on a focused Item, selects it. `selectItem` records the URL as the Remembered_URL in the page's History entry when one exists. If the Item is the Loaded_Item, playback continues untouched (2.4). Automatic selections follow the same no-op rule.
+**Selection (4.7, 4.9, 5.9-5.11).** Clicking an Item, or Enter/Space on a focused Item, selects it. `selectItem` records the URL as the Remembered_URL in the page's History entry when one exists. If the Item is the Loaded_Item, playback continues untouched (2.4). Automatic selection at the end of a successful analysis does not follow the no-op rule: it forces a fresh load of the Loaded_Item (5.11).
 
 ### 2.11 Fullscreen
 
@@ -340,10 +354,12 @@ A list of several Flash_Items and no Remembered_URL match is therefore left unse
 | Status_Bar | Remove `hide`; replacement rule and timers; sticky; `Analysis aborted.` | 7.2, 7.4, 7.12-7.14 |
 | Audio | Audio-blocked message, retry control, 10 s timer | 5.18-5.20 |
 | Controls | Clear on every Terminal_Event; Replaced_Analysis behavior | 1.8, 1.11 |
-| Selection | Precedence, same-item no-op, Loaded_Item | 4.10, 5.9-5.11 |
+| Selection | Precedence, user same-item no-op, forced reload on auto-select, Loaded_Item | 4.10, 5.9-5.11 |
 | Frames | srcdoc caps and nesting; filtered/duplicates take no slot; abort discards frame items | 10.3, 10.8-10.16 |
 | History | No hard chunk cap, read any chunk count, expire surplus, remove legacy cleanup | 12.2, 12.7-12.11, 12.6 |
 | Fullscreen | Always visible; request-time API; message on failure | 13.1-13.9 |
+| `fetchHtml` failure fields | Add `code` and `status` to failure results; messages unchanged | 16.1 |
+| Frames | Unscannable Frames become Fallback_Items (`engine: 'frame'`), deduplicated, listed last, `Frame` badge | 16.2-16.18 |
 | Ruffle | Confirm pin, SRI, crossorigin; load error via `_renderStatus` | 5.2, 5.8, 5.14-5.17 |
 
 ---
@@ -405,6 +421,16 @@ interface FlashItem {
   engine?: string;       // WebGL engine id, e.g. 'unity', 'createjs'
   label?: string;        // WebGL item description
   sourceUrl?: string;    // WebGL: where the engine signal was found, when not the page itself
+}
+// Fallback_Item (16.8): kind 'webgl', engine 'frame', label 'Embedded page (could not be scanned)',
+// absoluteUrl = the Unscannable_Frame URL as requested.
+
+// Failure result of fetchHtml (16.1); `message` is unchanged from 2.5, 2.9-2.11.
+interface FetchHtmlFailure {
+  ok: false;
+  message: string;
+  code: 'missing_url' | 'http_error' | 'too_large' | 'blocked' | 'timeout' | 'fetch_failed';
+  status: number;        // http_error payload status; 0 otherwise
 }
 ```
 
@@ -555,9 +581,9 @@ After extraction, each raw URL is passed through `resolveSwfUrl(raw, base)`. Inv
 
 **Validates: Requirements 1.4, 1.5, 1.8, 1.9, 1.10, 1.11, 1.12, 1.13**
 
-### Property 19: Re-selecting the Loaded_Item keeps the player
+### Property 19: User re-selection keeps the player, auto-select reloads it
 
-*For any* Loaded_Item and any Item with the same kind and a URL equal to it case-insensitively, selecting (or automatically selecting) that Item SHALL leave the same player instance in the Player_Panel, with no destroy, recreate, or reload. *For any* Item that differs in kind or URL, the old player SHALL be removed and a new one created.
+*For any* Loaded_Item and any Item with the same kind and a URL equal to it case-insensitively, the user selecting that Item SHALL leave the same player instance in the Player_Panel, with no destroy, recreate, or reload. *For any* successful analysis whose automatically selected Item equals the Loaded_Item, exactly one new player or iframe instance SHALL exist afterwards and the old one SHALL be removed, for Flash and for WebGL and Fallback Items. *For any* failed, aborted, or Replaced_Analysis, the Player_Panel SHALL be unchanged. *For any* Item that differs in kind or URL, the old player SHALL be removed and a new one created.
 
 **Validates: Requirements 5.6, 5.9, 5.10, 5.11**
 
@@ -578,6 +604,12 @@ After extraction, each raw URL is passed through `resolveSwfUrl(raw, base)`. Inv
 *For any* page that contains at least one of the three signals (script reference, custom tag, API use), `pageUsesRuffle` SHALL return true. *For any* AwayFL config with entries marked `GAME` and others, the GAME `.swf` entries SHALL come first, with discovery order kept within each group.
 
 **Validates: Requirements 9.6, 9.12**
+
+### Property 23: Unscannable Frame fallback
+
+*For any* set of Frames of a page whose fetch fails with a generated failure (an `http_error` with any status from 0 to 599, or `timeout`, `fetch_failed`, `too_large`, `blocked`, or `missing_url`), and any abort flag, `scanFrames` followed by the Item merge SHALL produce a Fallback_Item `{ kind: 'webgl', engine: 'frame', absoluteUrl: <Frame URL> }` for a Frame if and only if the scan was not aborted and the failure is `http_error` with status 401, 403, 429, or 503, or is `timeout`, `fetch_failed`, or `too_large`. The Fallback_Items SHALL contain no URL twice (case-insensitive, fragment ignored), SHALL not repeat the URL of any other Item, and SHALL come after every Flash_Item and WebGL_Item. The number of fetched Frames SHALL not exceed the Frame limits of Property 20.
+
+**Validates: Requirements 16.2, 16.3, 16.7, 16.8, 16.13, 16.14, 16.15, 16.16**
 
 ---
 
@@ -608,7 +640,7 @@ After extraction, each raw URL is passed through `resolveSwfUrl(raw, base)`. Inv
 | WebGL URL not http(s) | Client | `_playWebgl()` | Status Bar: "Cannot embed \<url\>: only http(s) URLs are allowed." |
 | Unhandled JS exception | Client | `window.onerror` / try-catch | Status Bar: "Unexpected error during analysis of \<url\>"; Analyzer returns to idle |
 
-Frame scan failures are ignored, and the page's own results are still shown. Every Terminal_Event must re-enable `#url-input` and `#analyze-btn` together and clear the input text within 100 ms (req. 1.5, 1.8). A validation rejection starts no analysis, so it leaves both controls enabled and the text unchanged (1.10, 1.12).
+Frame scan failures show no error, and the page's own results are still shown. A Frame whose fetch fails with `timeout`, `fetch_failed`, `too_large`, or `http_error` 401, 403, 429, or 503 is listed as a Fallback_Item instead of being dropped (2.7, 16.2). Every Terminal_Event must re-enable `#url-input` and `#analyze-btn` together and clear the input text within 100 ms (req. 1.5, 1.8). A validation rejection starts no analysis, so it leaves both controls enabled and the text unchanged (1.10, 1.12).
 
 ## Open questions and judgement calls
 
@@ -664,10 +696,11 @@ Using [fast-check](https://github.com/dubzzz/fast-check) (JavaScript). Each test
 | SWF 413 from downloaded bytes only | Property 16 | `Feature: flash-player-analyzer, Property 16: SWF 413 depends only on downloaded bytes` |
 | Status_Bar one message, hidden only when empty | Property 17 | `Feature: flash-player-analyzer, Property 17: Status_Bar shows one message and hides only when empty` |
 | Controls change state together | Property 18 | `Feature: flash-player-analyzer, Property 18: Controls change state together` |
-| Same-item re-selection no-op | Property 19 | `Feature: flash-player-analyzer, Property 19: Re-selecting the Loaded_Item keeps the player` |
+| User re-selection no-op, auto-select reload | Property 19 | `Feature: flash-player-analyzer, Property 19: Re-selecting the Loaded_Item keeps the player` |
 | Frame and srcdoc limits | Property 20 | `Feature: flash-player-analyzer, Property 20: Frame and srcdoc limits` |
 | History keeps every entry up to 20 | Property 21 | `Feature: flash-player-analyzer, Property 21: History keeps every entry up to 20` |
 | Ruffle detection and GAME ordering | Property 22 | `Feature: flash-player-analyzer, Property 22: Ruffle detection by any signal, and GAME ordering` |
+| Unscannable Frame fallback | Property 23 | `Feature: flash-player-analyzer, Property 23: Unscannable Frame fallback` |
 
 Each property is implemented by a single fast-check test (at least 100 runs) in `tests/<feature>.propertyN.test.js`. Properties 14 to 16 use the injected `app.locals.safeFetch` and a lowered SWF limit; Property 17 uses Jest fake timers.
 

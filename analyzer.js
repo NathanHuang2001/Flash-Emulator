@@ -541,7 +541,7 @@ function collectRawSwfUrls(html, depth) {
  *
  * @param {string} url
  * @param {{ signal?: AbortSignal }} [options]
- * @returns {Promise<{ ok: true, html: string, finalUrl?: string } | { ok: false, message: string }>}
+ * @returns {Promise<{ ok: true, html: string, finalUrl?: string } | { ok: false, message: string, code: string, status: number }>}
  */
 export async function fetchHtml(url, options = {}) {
   let data;
@@ -555,7 +555,7 @@ export async function fetchHtml(url, options = {}) {
     data = await response.json();
   } catch (err) {
     if (err && err.name === 'AbortError') throw err;
-    return { ok: false, message: `Failed to fetch ${url}` };
+    return { ok: false, message: `Failed to fetch ${url}`, code: 'fetch_failed', status: 0 };
   }
 
   if (data && typeof data.html === 'string' && !data.error) {
@@ -570,18 +570,20 @@ export async function fetchHtml(url, options = {}) {
       // Requirement 2.5: only a real HTTP status (>= 100) is reported as such.
       const status = data.status;
       if (typeof status === 'number' && Number.isInteger(status) && status >= 100) {
-        return { ok: false, message: `HTTP ${status} from ${target}` };
+        return { ok: false, message: `HTTP ${status} from ${target}`, code: 'http_error', status };
       }
-      return { ok: false, message: `Failed to fetch ${target}` };
+      return { ok: false, message: `Failed to fetch ${target}`, code: 'http_error', status: 0 };
     }
     case 'timeout':
-      return { ok: false, message: `Request timed out for ${target}` };
+      return { ok: false, message: `Request timed out for ${target}`, code: 'timeout', status: 0 };
     case 'too_large':
-      return { ok: false, message: `Response too large for ${target}` };
+      return { ok: false, message: `Response too large for ${target}`, code: 'too_large', status: 0 };
     case 'missing_url':
-      return { ok: false, message: 'A URL is required.' };
+      return { ok: false, message: 'A URL is required.', code: 'missing_url', status: 0 };
+    case 'blocked':
+      return { ok: false, message: `Failed to fetch ${target}`, code: 'blocked', status: 0 };
     default:
-      return { ok: false, message: `Failed to fetch ${target}` };
+      return { ok: false, message: `Failed to fetch ${target}`, code: 'fetch_failed', status: 0 };
   }
 }
 
@@ -655,7 +657,7 @@ export class FlashAnalyzer {
     this.history = options.history || new HistoryStore({ cookies: createMemoryCookieJar() }); // in-memory unless injected
     this.state = FlashAnalyzer._initialState();
     // Task 9.2 — default selection hook plays the SWF via Ruffle.
-    this.onSelect = (item) => this.playItem(item);
+    this.onSelect = (item, _index, opts) => this.playItem(item, opts);
     // Requirements 5.8, 7.12: route loadRuffle's load-error message through _renderStatus.
     ruffleStatusSink = (message) => this._renderStatus(message);
     // Task 21.1: audio-blocked detection (see installAudioContextTracker).
@@ -721,13 +723,18 @@ export class FlashAnalyzer {
    * play the item's proxied SWF. Failures are reported in the Status Bar.
    * Requirements: 5.1, 5.3, 5.4, 5.6
    * @param {{ absoluteUrl: string, proxyUrl: string }} item
+   * @param {{ force?: boolean }} [options] `force: true` (only from analyze()'s
+   *   auto-select) skips the Loaded_Item no-op and loads the Item fresh,
+   *   destroying the current Ruffle player or iframe (Requirement 5.11).
    * @returns {Promise<void>}
    */
-  async playItem(item) {
-    // Task 23.1: the Loaded_Item is already loaded (or loading): keep the player,
-    // and do not start a new play (so an in-flight load stays current).
+  async playItem(item, options = {}) {
+    // Task 23.1: on user selection the Loaded_Item is already loaded (or loading):
+    // keep the player, and do not start a new play (so an in-flight load stays current).
+    // Task 31.1: a forced (auto-select) play always reloads.
     // Requirements: 5.9, 5.10, 5.11
-    if (isSameItem(this._loadedItem, item)) return;
+    const force = !!(options && options.force);
+    if (!force && isSameItem(this._loadedItem, item)) return;
     const playId = ++this._playId;
     if (item && item.kind === 'webgl') {
       this._playWebgl(item);
@@ -1080,8 +1087,11 @@ export class FlashAnalyzer {
    * (Ruffle playback is wired through this hook in tasks 9.x).
    * Out-of-range / non-integer indexes are ignored.
    * @param {number} index
+   * @param {{ force?: boolean }} [options] `force: true` is passed only by
+   *   analyze()'s auto-select; it is forwarded to `onSelect` as a third argument
+   *   (omitted otherwise) so the Loaded_Item is reloaded (Requirement 5.11).
    */
-  selectItem(index) {
+  selectItem(index, options) {
     if (!Number.isInteger(index) || index < 0 || index >= this.state.items.length) return;
     this.state.selectedIndex = index;
     if (this.state.currentUrl &&
@@ -1095,7 +1105,8 @@ export class FlashAnalyzer {
       });
     }
     if (typeof this.onSelect === 'function') {
-      this.onSelect(this.state.items[index], index);
+      if (options && options.force) this.onSelect(this.state.items[index], index, { force: true });
+      else this.onSelect(this.state.items[index], index);
     }
   }
 
@@ -1221,6 +1232,7 @@ export class FlashAnalyzer {
       const pageItems = this._detectItems(result.html, base);
       let frameItems = [];
       let frameWebgl = [];
+      let frameFallback = [];
       let framesUseRuffle = false;
       const pageWebgl = safeCall(() => this._detectWebGL(result.html, base), []);
       const frames = safeCall(() => this._findFrames(result.html, base), { urls: [], srcdocs: [] });
@@ -1243,6 +1255,7 @@ export class FlashAnalyzer {
         frameItems = scan.items;
         framesUseRuffle = scan.usesRuffle;
         frameWebgl = Array.isArray(scan.webglItems) ? scan.webglItems : [];
+        frameFallback = Array.isArray(scan.fallbackItems) ? scan.fallbackItems : [];
       }
       const flashItems = mergeFlashItems(pageItems, frameItems).map((i) => {
         const item = {
@@ -1254,8 +1267,17 @@ export class FlashAnalyzer {
         if (i.sourceUrl) item.sourceUrl = i.sourceUrl;
         return item;
       });
-      const fromFrames = flashItems.filter((i) => i.sourceUrl && i.sourceUrl !== url && i.sourceUrl !== base).length;
+      let fromFrames = flashItems.filter((i) => i.sourceUrl && i.sourceUrl !== url && i.sourceUrl !== base).length;
       const webglItems = buildWebglItems([...pageWebgl, ...frameWebgl], base);
+      // Fallback_Items go last, skipping URLs already listed (Requirements 16.13-16.15).
+      const listed = new Set([...flashItems, ...webglItems].map((i) => stripHash(i.absoluteUrl).toLowerCase()));
+      for (const fb of frameFallback) {
+        const key = stripHash(fb.absoluteUrl).toLowerCase();
+        if (listed.has(key)) continue;
+        listed.add(key);
+        webglItems.push(fb);
+        fromFrames++;
+      }
       const items = [...flashItems, ...webglItems];
 
       this.state = {
@@ -1297,10 +1319,10 @@ export class FlashAnalyzer {
       // Auto-select precedence (Req 4.3, 4.4, 4.8, 4.10, 11.4, 12.12):
       // 1) the Remembered_URL item; 2) the first Flash item when Flash and WebGL
       // items are both present; 3) the only item; otherwise nothing.
-      if (resume >= 0) this.selectItem(resume);
+      if (resume >= 0) this.selectItem(resume, { force: true });
       else if (flashItems.length >= 1 && webglItems.length >= 1) {
-        this.selectItem(items.findIndex((i) => i.kind !== 'webgl'));
-      } else if (items.length === 1) this.selectItem(0);
+        this.selectItem(items.findIndex((i) => i.kind !== 'webgl'), { force: true });
+      } else if (items.length === 1) this.selectItem(0, { force: true });
     } catch (err) {
       if (stale() || (err && err.name === 'AbortError')) return;
       this._fail(`Unexpected error during analysis of ${url}`);
@@ -1877,6 +1899,25 @@ export function isAdUrl(url) {
 
 const stripHash = (u) => u.split('#')[0];
 
+/** HTTP statuses of an `http_error` that make a Frame a Fallback_Item (Requirement 16.2). */
+export const FALLBACK_HTTP_STATUSES = Object.freeze([401, 403, 429, 503]);
+
+/**
+ * Whether a failed Frame fetch should become a Fallback_Item (Requirements 16.2, 16.3).
+ * True for `timeout`, `fetch_failed`, `too_large`, and `http_error` with a status
+ * in FALLBACK_HTTP_STATUSES. False for `blocked`, `missing_url`, other statuses
+ * and unknown codes.
+ *
+ * @param {string} code
+ * @param {number} [status]
+ * @returns {boolean}
+ */
+export function isFallbackFailure(code, status) {
+  if (code === 'timeout' || code === 'fetch_failed' || code === 'too_large') return true;
+  if (code === 'http_error') return FALLBACK_HTTP_STATUSES.includes(status);
+  return false;
+}
+
 /**
  * Find frame sources in HTML: `<iframe src>`, `<frame src>`, markup inside
  * attribute values (e.g. async_content), and `srcdoc` documents.
@@ -2086,7 +2127,9 @@ export function findFrameUrls(html, baseUrl) {
  * @param {Function} [p.pageUsesRuffle]
  * @param {AbortSignal} [p.signal]
  * @param {(n:number, total:number)=>void} [p.onProgress]
- * @returns {Promise<{ items: object[], usesRuffle: boolean, framesScanned: number }>}
+ * @returns {Promise<{ items: object[], webglItems: object[], fallbackItems: object[], usesRuffle: boolean, framesScanned: number }>}
+ *   `fallbackItems` holds Fallback_Items for Unscannable Frames in slot order
+ *   (Requirement 16); it is empty on abort.
  */
 export async function scanFrames(p) {
   const {
@@ -2102,8 +2145,11 @@ export async function scanFrames(p) {
   const throwIfAborted = () => {
     if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
   };
-  const abortedScanResult = () => ({ items: [], webglItems: [], usesRuffle: false, framesScanned: 0 });
+  const abortedScanResult = () => ({
+    items: [], webglItems: [], fallbackItems: [], usesRuffle: false, framesScanned: 0,
+  });
 
+  const fallbackFrames = []; // Unscannable Frames (Requirement 16.2)
   const results = []; // per frame, in discovery order: item arrays
   const queue = [];
   const visited = new Set([stripHash(pageUrl).toLowerCase()]);
@@ -2177,6 +2223,13 @@ export async function scanFrames(p) {
             try {
               const r = await fetchFn(job.url, { signal: inner.signal });
               throwIfAborted();
+              if (r && r.ok === false) {
+                // A budget-cancelled Frame is never a Fallback_Item (Requirement 16.6).
+                if (!inner.signal.aborted && isFallbackFailure(r.code, r.status)) {
+                  fallbackFrames.push({ url: job.url, slot: job.slot });
+                }
+                return;
+              }
               if (!r || !r.ok || typeof r.html !== 'string') return;
               framesScanned++;
               const fbase = (typeof r.finalUrl === 'string' && r.finalUrl) || job.url;
@@ -2210,7 +2263,14 @@ export async function scanFrames(p) {
   }
   if (signal && signal.aborted) return abortedScanResult();
 
-  return { items: results.flat(), webglItems: glResults.flat(), usesRuffle, framesScanned };
+  fallbackFrames.sort((a, b) => a.slot - b.slot);
+  return {
+    items: results.flat(),
+    webglItems: glResults.flat(),
+    fallbackItems: buildFallbackItems(fallbackFrames),
+    usesRuffle,
+    framesScanned,
+  };
 }
 
 /**
@@ -2253,17 +2313,46 @@ function safeCall(fn, fallback) {
 const WEBGL_BADGES = {
   unity: 'Unity', 'unity-modern': 'Unity', playcanvas: 'PlayCanvas', godot: 'Godot',
   construct: 'Construct', phaser: 'Phaser', three: 'Three.js', html5: 'WebGL', awayfl: 'AwayFL', createjs: 'CreateJS',
+  frame: 'Frame',
 };
 const WEBGL_LABELS = {
   unity: 'Unity WebGL game', 'unity-modern': 'Unity WebGL game', playcanvas: 'PlayCanvas WebGL game',
   godot: 'Godot web game', construct: 'Construct game', phaser: 'Phaser WebGL game',
   three: 'Three.js WebGL game', html5: 'WebGL game', awayfl: 'AwayFL (Flash-in-JS) game',
   createjs: 'CreateJS (Animate HTML5) game',
+  frame: 'Embedded page (could not be scanned)',
 };
 
 /** Short badge text for an engine id (unknown ids fall back to "WebGL"). */
 export function webglBadge(engine) {
   return WEBGL_BADGES[engine] || 'WebGL';
+}
+
+/**
+ * Build Fallback_Items for Unscannable Frames (Requirements 16.8, 16.9, 16.14).
+ * The URL is the Frame URL as requested. Deduplicated among themselves by the
+ * lower-cased, fragment-free URL.
+ *
+ * @param {{ url: string, slot?: number }[]} frames
+ * @returns {{ absoluteUrl: string, proxyUrl: string, kind: 'webgl', engine: 'frame', label: string }[]}
+ */
+export function buildFallbackItems(frames) {
+  const out = [];
+  const seen = new Set();
+  for (const f of frames || []) {
+    if (!f || typeof f.url !== 'string' || !f.url) continue;
+    const key = stripHash(f.url).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      absoluteUrl: f.url,
+      proxyUrl: '',
+      kind: 'webgl',
+      engine: 'frame',
+      label: 'Embedded page (could not be scanned)',
+    });
+  }
+  return out;
 }
 
 /** Turn detectWebGL results into analyzer list items, deduped by page URL. */

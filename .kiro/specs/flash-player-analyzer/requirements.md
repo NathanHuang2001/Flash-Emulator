@@ -19,6 +19,7 @@ The scope covers:
 - A History of the last 20 analyzed pages kept in cookies (Requirement 12).
 - Fullscreen playback (Requirement 13).
 - Server configuration and static hosting (Requirement 15).
+- A fallback for Frames that the Proxy cannot scan (Requirement 16).
 
 The Server is a Node.js 18+ Express 5 application. The client is vanilla JavaScript with no build step.
 Because the Proxy fetches arbitrary user-supplied URLs, SSRF protection is the most important security property of the Server.
@@ -48,10 +49,12 @@ Because the Proxy fetches arbitrary user-supplied URLs, SSRF protection is the m
 - **History**: The list of the last 20 analyzed pages, stored in first-party cookies.
 - **HistoryStore**: The client component that reads, writes, and bounds the History.
 - **Remembered_URL**: The URL of the last Item the user selected for an analyzed page, stored in that page's History entry.
-- **Loaded_Item**: The Item that the Player_Panel currently has loaded. Two Items are the same Item WHEN they have the same kind (Flash or WebGL) and the same URL, compared case-insensitively.
+- **Loaded_Item**: The Item that the Player_Panel currently has loaded. A user re-selecting the Loaded_Item keeps the same player instance (Requirement 5.9, 5.10). An automatic selection of the Loaded_Item at the end of a successful analysis reloads it (Requirement 5.11). Two Items are the same Item WHEN they have the same kind (Flash or WebGL) and the same URL, compared case-insensitively.
 - **Terminal_Event**: The end of an analysis that started from a valid submission, by success (results produced), failure (error reported), or abort (cancelled or reset to `idle`). A submission rejected by validation starts no analysis and has no Terminal_Event. A Replaced_Analysis has no Terminal_Event.
 - **Replaced_Analysis**: A running analysis that is superseded when a newer analysis starts (for example when the user selects a History entry while another analysis runs). A Replaced_Analysis ends without a result, error, or state change of its own.
 - **Frame**: An `<iframe>`, `<frame>`, or `srcdoc` document on the analyzed page that the Analyzer fetches (or, for `srcdoc`, reads directly) and scans for more content.
+- **Unscannable_Frame**: A Frame whose fetch failed with a failure that Requirement 16.2 lists, so that a browser might still load the Frame although the Proxy could not.
+- **Fallback_Item**: A WebGL_Item with `engine` `frame` that stands for an Unscannable_Frame. Its URL is the Frame URL, and the Flash_List shows it with the badge `Frame`.
 
 ---
 
@@ -161,7 +164,7 @@ Because the Proxy fetches arbitrary user-supplied URLs, SSRF protection is the m
 8. IF the Ruffle CDN script fails to load, THEN THE Status_Bar SHALL display an error message indicating the runtime is unavailable.
 9. WHEN the user selects the Loaded_Item again, THE Player_Panel SHALL continue playback without interruption.
 10. WHEN the user selects the Loaded_Item again (criterion 9), THE Player_Panel SHALL keep the current Ruffle player instance and SHALL neither destroy nor recreate it.
-11. WHEN the Analyzer selects an Item automatically (Requirement 4.4, Requirement 4.8, or Requirement 11.4) and that Item is the Loaded_Item, THE Player_Panel SHALL apply criteria 9 and 10.
+11. WHEN the Analyzer selects an Item automatically at the end of a successful analysis (Requirement 4.4, Requirement 4.8, Requirement 11.4, or the Remembered_URL resume of Requirement 12.12) and that Item is the Loaded_Item, THE Player_Panel SHALL destroy the current Ruffle player or iframe and load the Item again (a fresh load), for Flash Items and for WebGL and Fallback Items. Criteria 9 and 10 apply only to the user selecting the Loaded_Item again. A failed, aborted, or Replaced_Analysis SHALL leave the Player_Panel untouched (no reload, no clearing).
 12. IF the browser denies audio permission for an SWF that requires audio, THEN THE Player_Panel SHALL continue to render and play the SWF visually with audio muted.
 13. IF the browser denies audio permission for an SWF that requires audio, THEN THE Status_Bar SHALL not display an error for the denial.
 14. THE Ruffle runtime script URL SHALL name one exact pinned version (currently 0.8.0) and SHALL use no floating tag or version range such as `latest`.
@@ -271,7 +274,7 @@ Because the Proxy fetches arbitrary user-supplied URLs, SSRF protection is the m
 3. THE Analyzer SHALL skip known ad and tracker Frame URLs without counting them toward the per-document limit of criterion 12, so that a filtered URL does not consume one of the 5 slots (as for duplicates in criterion 9).
 4. THE Analyzer SHALL merge Items from the page and its Frames, removing duplicates case-insensitively, and SHALL keep the position of the first occurrence.
 5. WHEN analysis is aborted, THE Analyzer SHALL stop scanning Frames.
-6. IF a Frame cannot be fetched, is blocked, or exceeds the time budget, THEN THE Analyzer SHALL skip that Frame without reporting an error.
+6. IF a Frame cannot be fetched, is blocked, or exceeds the time budget, THEN THE Analyzer SHALL skip that Frame without reporting an error. Requirement 16 defines the failures for which the skipped Frame URL becomes a Fallback_Item.
 7. WHEN a Frame URL redirects, THE Analyzer SHALL use the Frame's `finalUrl` as the base for resolving URLs found in that Frame.
 8. WHEN an analysis is aborted mid-scan, THE Analyzer SHALL discard all Frame-derived Items and return only page-level Items.
 9. WHEN a Frame source URL duplicates an already-scanned URL (compared case-insensitively, ignoring the URL fragment), THE Analyzer SHALL skip that URL without scanning it again and without counting it toward the per-document limit of criterion 12, so that the duplicate does not consume one of the 5 slots.
@@ -379,3 +382,30 @@ Because the Proxy fetches arbitrary user-supplied URLs, SSRF protection is the m
 2. THE Server SHALL serve `index.html` and `analyzer.js` as static files from the repository root.
 3. THE Server SHALL accept JSON request bodies.
 4. THE client SHALL run as ES modules without a build step.
+
+---
+
+### Requirement 16: Unscannable Frame Fallback
+
+**User Story:** As a user, I want an embedded page that the Proxy cannot fetch to still appear in the Flash_List, so that I can open it in my own browser, which can often load pages that block the Proxy (for example a Unity WebGL game behind bot protection that answers the Proxy with HTTP 403).
+
+#### Acceptance Criteria
+
+1. WHEN `fetchHtml` fails, THE Analyzer SHALL return a failure result that carries the `message` defined in Requirement 2.5, 2.9, 2.10, and 2.11 unchanged, a `code` field, and a `status` field. The `code` field SHALL hold the Error_Code of the Proxy payload when it is one of the six Error_Codes, and `fetch_failed` for a non-JSON body, a network failure, or an unknown code. The `status` field SHALL hold the numeric `status` of an `http_error` payload, and `0` in every other case.
+2. WHEN the fetch of a Frame fails with an Error_Code of `timeout`, `fetch_failed`, or `too_large`, or with an Error_Code of `http_error` and a `status` of 401, 403, 429, or 503, THE Analyzer SHALL treat that Frame as an Unscannable_Frame and SHALL add one Fallback_Item for the Frame URL.
+3. IF the fetch of a Frame fails with an Error_Code of `blocked`, `missing_url`, or `http_error` with a `status` other than 401, 403, 429, or 503 (including a missing or `0` status), THEN THE Analyzer SHALL skip that Frame without adding a Fallback_Item and without reporting an error, as defined in Requirement 10.6.
+4. IF a Frame fetch succeeds but the Frame holds no Items, THEN THE Analyzer SHALL add no Fallback_Item for that Frame.
+5. IF a Frame URL is a known ad or tracker URL (Requirement 10.3), THEN THE Analyzer SHALL add no Fallback_Item for it, because the URL is filtered before any fetch.
+6. IF the Frame scan ends because the 20 second budget of Requirement 10.15 is used up, THEN THE Analyzer SHALL add no Fallback_Item for a Frame whose fetch was cancelled by the budget.
+7. WHEN an analysis is aborted mid-scan, THE Analyzer SHALL discard every Fallback_Item together with all other Frame-derived Items, as defined in Requirement 10.8.
+8. THE Analyzer SHALL create each Fallback_Item with `kind` `webgl`, `engine` `frame`, `absoluteUrl` equal to the URL of the Unscannable_Frame, and the `label` `Embedded page (could not be scanned)`.
+9. WHEN a Frame redirected before it failed, THE Analyzer SHALL use the URL the Analyzer requested for the Frame, because a failed fetch returns no `finalUrl`.
+10. THE Flash_List SHALL label each Fallback_Item with the badge `Frame`, in the same way as Requirement 11.2 for WebGL_Items.
+11. WHEN a Fallback_Item is selected, THE Player_Panel SHALL play it as a WebGL_Item under Requirements 11.3, 11.6, 11.8, 11.9, and 11.11: in a sandboxed iframe, for `http:` and `https:` URLs only, without `allow-top-navigation`, and without `allow-same-origin` when the URL has the same origin as the analyzer page.
+12. THE Analyzer SHALL count a Fallback_Item as a WebGL_Item for the selection rules of Requirements 4.10 and 11.4, so that WHEN the Flash_List holds a Flash_Item and a Fallback_Item, THE Analyzer SHALL select the first Flash_Item, and WHEN a Fallback_Item is the only Item, THE Analyzer SHALL select it automatically.
+13. THE Analyzer SHALL list a Fallback_Item at most once per URL, comparing URLs case-insensitively and ignoring the URL fragment, as for Frame deduplication in Requirement 10.9.
+14. WHEN a Fallback_Item has the same URL as another Item (a Flash_Item, a WebGL_Item, or an earlier Fallback_Item), compared case-insensitively and ignoring the URL fragment, THE Analyzer SHALL keep the other Item and SHALL not add the Fallback_Item.
+15. THE Flash_List SHALL list all Fallback_Items after all Flash_Items and WebGL_Items, in the discovery order of their Frames.
+16. THE Analyzer SHALL not let a Fallback_Item consume a Frame slot beyond the slot the Unscannable_Frame already used, and SHALL apply the limits of Requirement 10.12 to 10.15 (5 child Frames per document, Frame depth 5, 20 second budget) unchanged.
+17. WHEN the Flash_List holds Fallback_Items, THE Status_Bar SHALL include them in the total count, in the WebGL count of Requirement 7.5, and in the `(including <k> from embedded frames)` count of Requirement 7.10.
+18. WHEN the only Items found are Fallback_Items, THE Status_Bar SHALL display the found-count message of Requirement 7.2 and not the `No Flash content found` message of Requirement 7.11.

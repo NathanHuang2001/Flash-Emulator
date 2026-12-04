@@ -71,6 +71,10 @@
     "27.3 Update and extend History tests — Property 21": {
       "status": "passed",
       "lastRunTimestamp": 1796327199378
+    },
+    "29.5 Write property test for the fallback — Property 23": {
+      "status": "passed",
+      "lastRunTimestamp": 1796365335638
     }
   },
   "executionHistory": {
@@ -1657,6 +1661,190 @@
         "executionId": "f1fd2cb6-a271-45a3-9e6a-40916c01233b",
         "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
         "timestamp": 1796327205765
+      }
+    ],
+    "29.1 Add `code` and `status` to `fetchHtml` failure results": [
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796364730604
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796364734972
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796364914876
+      }
+    ],
+    "29.2 Return Fallback_Items from `scanFrames` and merge them in `analyze()`": [
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796364730902
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796364918065
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365062257
+      }
+    ],
+    "29.3 Render the `Frame` badge and label for engine `frame`": [
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796364731130
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365065415
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365167059
+      }
+    ],
+    "29.4 Write example tests for the fallback in `tests/frameFallback.test.js`": [
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796364731329
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365170740
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365345669
+      }
+    ],
+    "29.5 Write property test for the fallback — Property 23": [
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796364731511
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365171340
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365346059
+      }
+    ],
+    "30. Final checkpoint - Ensure all tests pass": [
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796364731689
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365349392
+      },
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365408818
+      }
+    ],
+    "29. Unscannable Frame fallback (`analyzer.js`)": [
+      {
+        "executionId": "af481829-ff26-4567-a943-2d1c1d68b5c4",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796365346315
+      }
+    ],
+    "31.1 Implement the forced reload in `analyzer.js`": [
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366084804
+      },
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366088683
+      },
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366207458
+      }
+    ],
+    "31.2 Update and add example tests for the reload behavior": [
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366085119
+      },
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366211137
+      },
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366401704
+      }
+    ],
+    "31.3 Update the property test for Property 19": [
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366085326
+      },
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366211530
+      },
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366401979
+      }
+    ],
+    "32. Final checkpoint - Ensure all tests pass": [
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366085561
+      },
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366405522
+      },
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366486257
+      }
+    ],
+    "31. Reload the Loaded_Item on automatic selection (`analyzer.js`)": [
+      {
+        "executionId": "79830316-e43e-4487-9013-483b60c1435b",
+        "chatSessionId": "sess_40635ce9-957e-4caa-9a67-52eb8b45de0c",
+        "timestamp": 1796366402338
       }
     ]
   }

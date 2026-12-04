@@ -47,7 +47,7 @@ describe('Property 13: Error payloads map to the specified message', () => {
           status: httpCode,
           json: async () => body,
         });
-        expect(await fetchHtml(url)).toEqual({ ok: false, message: expected(error, status) });
+        expect(await fetchHtml(url)).toMatchObject({ ok: false, message: expected(error, status) });
       }),
       { numRuns: 100 },
     );
@@ -61,7 +61,7 @@ describe('Property 13: Error payloads map to the specified message', () => {
           status: httpCode,
           json: async () => { throw new SyntaxError(`Unexpected token in ${text}`); },
         });
-        expect(await fetchHtml(url)).toEqual({ ok: false, message: `Failed to fetch ${url}` });
+        expect(await fetchHtml(url)).toMatchObject({ ok: false, message: `Failed to fetch ${url}` });
       }),
       { numRuns: 100 },
     );
